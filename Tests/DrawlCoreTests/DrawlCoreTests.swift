@@ -493,7 +493,7 @@ final class DrawlCoreTests: XCTestCase {
         let cue = try XCTUnwrap(s.cues.first)
         XCTAssertEqual(cue.words.map(\.isHero), [false, false, true])
         func width(_ t: Double) -> Double {
-            Choreography.scene(at: t, score: s, settings: OverlaySettings()).elements.first { $0.role == .hero }.map { Double($0.frame.width) } ?? 0
+            Choreography.scene(at: t, score: s, settings: OverlaySettings(showNextLine: false)).elements.first { $0.role == .hero }.map { Double($0.frame.width) } ?? 0
         }
         XCTAssertGreaterThan(width(2.2), width(1.85) * 1.05)
         XCTAssertGreaterThan(width(3.5), width(2.2) * 1.05)
@@ -505,7 +505,7 @@ final class DrawlCoreTests: XCTestCase {
         let landed = try XCTUnwrap(Choreography.scene(at: 1.8, score: s, settings: settings).elements.first { $0.role == .hero })
         XCTAssertEqual(landed.opacity, 1, accuracy: 0.01)
         XCTAssertEqual(landed.smear, 0, accuracy: 0.01)
-        XCTAssertTrue(Choreography.scene(at: 0.9, score: s, settings: settings).elements.isEmpty)
+        XCTAssertTrue(Choreography.scene(at: 0.9, score: s, settings: settings).elements.allSatisfy { $0.role != .word && $0.role != .hero })
     }
 
     func testShortBreathHoldsTheWordsAndLongGapClearsThem() {
@@ -513,7 +513,29 @@ final class DrawlCoreTests: XCTestCase {
         let settings = OverlaySettings()
         XCTAssertFalse(Choreography.scene(at: 1.9, score: s, settings: settings).elements.isEmpty)
         XCTAssertTrue(Choreography.scene(at: 5, score: s, settings: settings).elements.isEmpty)
-        XCTAssertEqual(Choreography.nextChange(after: 5, score: s) ?? 0, 9 - Choreography.lead, accuracy: 0.001)
+        XCTAssertEqual(Choreography.nextChange(after: 5, score: s) ?? 0, 9 - Choreography.lead - Choreography.countIn, accuracy: 0.001)
+    }
+
+    func testComingWordsWaitAsOutlinesAndGoWhenSung() throws {
+        let s = score([words(held)])
+        func waiting(_ t: Double, _ settings: OverlaySettings = OverlaySettings()) -> [String] {
+            Choreography.scene(at: t, score: s, settings: settings).elements.filter { $0.role == .waiting }.map(\.shape.text)
+        }
+        XCTAssertEqual(waiting(0.5), ["you", "are", "somewhere"])
+        XCTAssertEqual(waiting(1.25), ["are", "somewhere"])
+        // The held word is still filling its outline, and has filled it when the singer lets go.
+        XCTAssertEqual(waiting(2.4), ["somewhere"])
+        XCTAssertEqual(waiting(3.6), [])
+        XCTAssertEqual(waiting(1.25, OverlaySettings(showNextLine: false)), [])
+        XCTAssertEqual(s.cues.first?.preview?.shape.text, "close")
+        XCTAssertNil(s.cues.last?.preview)
+    }
+
+    func testNothingIsPreviewedAcrossALongBreak() {
+        let s = score([words([("one", 1, 1.4)]), words([("two", 9, 9.4)])])
+        XCTAssertNil(s.cues[0].preview)
+        XCTAssertTrue(Choreography.scene(at: 5, score: s, settings: OverlaySettings()).elements.isEmpty)
+        XCTAssertFalse(Choreography.scene(at: 8, score: s, settings: OverlaySettings()).elements.isEmpty)
     }
 
     func testWordsCutOffByTheNextVoiceGoOnAsAnEcho() {
@@ -523,6 +545,16 @@ final class DrawlCoreTests: XCTestCase {
         ])
         XCTAssertEqual(s.echoes.map(\.shape.text), ["still waiting"])
         for cue in s.cues { for word in cue.words { XCTAssertLessThan(word.begin, cue.end) } }
+    }
+
+    func testHeldLettersSwellInsideTheirOwnOutlines() {
+        let narrow = TypeShape(text: "AGAIN", size: 1, weight: 900, width: 40)
+        let wide = TypeShape(text: "AGAIN", size: 1, weight: 900, width: 110)
+        let seats = LyricType.outline(wide).letters.map(\.boundingBoxOfPath)
+        let start = LyricType.seated(narrow, in: wide).boundingBoxOfPath
+        XCTAssertGreaterThan(start.minX, seats.first!.minX)
+        XCTAssertLessThan(start.maxX, seats.last!.maxX)
+        XCTAssertGreaterThan(start.width, LyricType.outline(narrow).ink.width)
     }
 
     func testBlendedOutlineLiesBetweenItsEnds() {

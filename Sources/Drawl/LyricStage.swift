@@ -110,6 +110,8 @@ final class LyricStage {
         let shape: TypeShape
         let color: DrawlCore.RGBColor
         var blend = -1.0
+        /// Where a held word starts from.
+        var start: CGPath?
 
         init(isOutline: Bool, shape: TypeShape, color: DrawlCore.RGBColor) {
             self.isOutline = isOutline
@@ -147,6 +149,7 @@ final class LyricStage {
             node.container.opacity = Float(element.opacity)
             if node.isOutline { reshape(node, element) }
 
+            if element.role == .waiting { continue }
             for (i, copy) in node.copies.dropLast().enumerated() {
                 let distance = Double(node.copies.count - 1 - i) * element.smear
                 copy.isHidden = element.smear < 0.02
@@ -173,7 +176,24 @@ final class LyricStage {
         }
         let node = Node(isOutline: element.role == .hero, shape: settled, color: element.color)
         let count = element.role == .echo ? 1 : 3
-        if node.isOutline {
+        if element.role == .waiting {
+            // Hollow letters: a dark line under a light one, so that they show on any window.
+            let k = settled.size / LyricType.referenceSize
+            let ink = LyricType.ink(settled)
+            var place = CGAffineTransform(translationX: -ink.midX, y: -ink.midY).scaledBy(x: k, y: k)
+            let path = LyricType.edge(settled).copy(using: &place)
+            let line = max(2, settled.size * 0.011)
+            for (color, width, opacity) in [(element.shadow, line * 2.4, 0.35), (element.color, line, 1)] as [(DrawlCore.RGBColor, CGFloat, Float)] {
+                let layer = CAShapeLayer()
+                layer.path = path
+                layer.fillColor = nil
+                layer.strokeColor = color.cgColor
+                layer.lineWidth = width
+                layer.lineJoin = .round
+                layer.opacity = opacity
+                node.copies.append(layer)
+            }
+        } else if node.isOutline {
             for i in 0..<count {
                 let layer = CAShapeLayer()
                 layer.fillColor = element.color.cgColor
@@ -208,10 +228,12 @@ final class LyricStage {
         guard blend != node.blend else { return }
         node.blend = blend
         let settled = LyricType.outline(node.shape).path
-        let path = element.opened == nil
-            ? settled
-            : LyricType.blend(LyricType.outline(element.shape).path, settled, blend)
-        let ink = path.boundingBoxOfPath
+        if element.opened != nil, node.start == nil {
+            node.start = element.isSeated
+                ? LyricType.seated(element.shape, in: node.shape) : LyricType.outline(element.shape).path
+        }
+        let path = element.opened == nil ? settled : LyricType.blend(node.start ?? settled, settled, blend)
+        let ink = element.isSeated ? LyricType.outline(node.shape).ink : path.boundingBoxOfPath
         let k = node.shape.size / LyricType.referenceSize
         var place = CGAffineTransform(scaleX: k, y: k).translatedBy(x: -ink.midX, y: -ink.midY)
         let placed = path.copy(using: &place)
@@ -299,8 +321,15 @@ final class LyricOverlayView: NSView {
         prepared = cue.start
         let pictures = stage.pictures
         let palette = score.palette
+        let hollow = settings.showNextLine && settings.mode == .edit
         workshop.async {
+            if let preview = cue.preview {
+                _ = pictures.picture(.init(
+                    shape: preview.shape, color: palette.textColor, shadow: palette.haloColor, scale: scale
+                ))
+            }
             for word in cue.words {
+                if hollow { _ = LyricType.edge(word.shape) }
                 if word.isHero {
                     _ = LyricType.outline(word.shape)
                     if let closed = word.closed { _ = LyricType.outline(closed) }

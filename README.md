@@ -16,6 +16,9 @@ The voice drives it.
 - A word is as large and as wide as it is long to sing. Quick words are set together as a block.
 - A held word lands condensed. Its letters then open up along the width axis of the system font until the singer lets go.
 - That word also takes the most vivid colour of the album cover.
+- Words still to come wait in their places as outlines, so you can sing along. A held word swells until it fills its
+  outline: when it is full, let go. After a break the outlines come up almost two seconds early.
+- What comes after that is in small type at the bottom.
 - Background vocals run small, below the block.
 
 If you want something quieter, the Calm look shows one line at the bottom of the screen.
@@ -40,7 +43,7 @@ So far it has only been run on one Mac, an M1 Max with macOS 27. If it fails on 
 ## Use
 
 Control+Option+L hides and shows the words from any app. The speech bubble in the menu bar has the rest: look, size,
-opacity, position, fading under the pointer, timing, and opening at login.
+opacity, position, fading under the pointer, what comes next, timing, and opening at login.
 
 If the words run ahead of the song or behind it, move them in steps of 0.1 s under Timing.
 

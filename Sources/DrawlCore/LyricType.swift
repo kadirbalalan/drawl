@@ -23,6 +23,8 @@ public struct TypeShape: Hashable, Sendable {
 public struct TypeOutline: @unchecked Sendable {
     public let path: CGPath
     public let ink: CGRect
+    /// The same letters one by one, in their places.
+    let letters: [CGPath]
 }
 
 public enum LyricType {
@@ -34,6 +36,7 @@ public enum LyricType {
         let lock = NSLock()
         var fonts: [String: CTFont] = [:]
         var outlines: [TypeShape: TypeOutline] = [:]
+        var edges: [TypeShape: CGPath] = [:]
         var widths: [String: [Double]] = [:]
     }
     private static let cache = Cache()
@@ -77,6 +80,7 @@ public enum LyricType {
             NSAttributedString.Key(kCTKernAttributeName as String): kern(shape.width)
         ]))
         let path = CGMutablePath()
+        var letters: [CGPath] = []
         for run in (CTLineGetGlyphRuns(line) as? [CTRun]) ?? [] {
             let count = CTRunGetGlyphCount(run)
             guard count > 0 else { continue }
@@ -89,13 +93,14 @@ public enum LyricType {
             let runFont = attributes[kCTFontAttributeName as String].map { $0 as! CTFont } ?? font
             for i in 0..<count {
                 guard let glyph = CTFontCreatePathForGlyph(runFont, glyphs[i], nil) else { continue }
-                path.addPath(glyph, transform: CGAffineTransform(
-                    a: 1, b: 0, c: 0, d: -1, tx: positions[i].x, ty: -positions[i].y
-                ))
+                var place = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: positions[i].x, ty: -positions[i].y)
+                guard let letter = glyph.copy(using: &place) else { continue }
+                letters.append(letter)
+                path.addPath(letter)
             }
         }
         let ink = path.isEmpty ? CGRect(x: 0, y: -70, width: 1, height: 70) : path.boundingBoxOfPath
-        let result = TypeOutline(path: path.copy()!, ink: ink)
+        let result = TypeOutline(path: path.copy()!, ink: ink, letters: letters)
 
         cache.lock.lock()
         if cache.outlines.count > 1_500 { cache.outlines.removeAll() }
@@ -136,6 +141,38 @@ public enum LyricType {
             return table![i - 1] + (table![i] - table![i - 1]) * k
         }
         return table!.last!
+    }
+
+    /// Only the edge of the letters, for drawing them hollow: the font builds them from overlapping
+    /// parts, which would show. Joining the parts is slow, so it is done ahead of time and kept.
+    public static func edge(_ shape: TypeShape) -> CGPath {
+        var key = shape
+        key.size = 0
+        cache.lock.lock()
+        let hit = cache.edges[key]
+        cache.lock.unlock()
+        if let hit { return hit }
+        let joined = outline(shape).path.normalized(using: .winding)
+        cache.lock.lock()
+        if cache.edges.count > 400 { cache.edges.removeAll() }
+        cache.edges[key] = joined
+        cache.lock.unlock()
+        return joined
+    }
+
+    /// The letters of `narrow`, each in the middle of the place it has in `wide`. Blended towards
+    /// `wide`, every letter swells where it stands instead of the word growing from its middle.
+    public static func seated(_ narrow: TypeShape, in wide: TypeShape) -> CGPath {
+        let from = outline(narrow).letters
+        let to = outline(wide).letters
+        guard from.count == to.count else { return outline(wide).path }
+        let path = CGMutablePath()
+        for (letter, seat) in zip(from, to) where !letter.isEmpty {
+            path.addPath(letter, transform: CGAffineTransform(
+                translationX: seat.boundingBoxOfPath.midX - letter.boundingBoxOfPath.midX, y: 0
+            ))
+        }
+        return path
     }
 
     /// The outline between two widths of the same word. All widths of the system font share

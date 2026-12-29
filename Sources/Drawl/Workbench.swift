@@ -73,7 +73,7 @@ enum Workbench {
             (0..<count).map { from + (to - from) * Double($0) / Double(count - 1) }
         }
         let sheets: [(String, LyricsDocument, [Double], OverlaySettings, NSColor)] = [
-            ("1_verse", sample, [0.7, 1.25, 1.6, 2.0, 2.25, 2.7, 3.3, 3.85, 4.3, 4.7, 5.1, 5.7], edit, .gray),
+            ("1_verse", sample, [0.3, 0.7, 1.25, 1.6, 2.0, 2.25, 2.7, 3.3, 3.85, 4.3, 4.7, 5.7], edit, .gray),
             ("2_fast", sample, [6.15, 6.35, 6.55, 6.75, 6.95, 7.2, 7.45, 7.7, 8.0, 8.4, 8.7, 8.95], edit, .gray),
             ("3_chorus", sample, [9.0, 9.35, 9.5, 10.0, 10.6, 11.2, 11.7, 12.2, 13.0, 14.8, 15.6, 17.3], edit, .gray),
             ("4_landing", sample, steps(2.12, 2.32, 12), edit, .gray),
@@ -93,7 +93,7 @@ enum Workbench {
         _ settings: OverlaySettings, _ ground: NSColor, to url: URL
     ) throws {
         // The part of the screen where the words live.
-        let shown = CGRect(x: 0, y: canvas.height * 0.12, width: canvas.width, height: canvas.height * 0.66)
+        let shown = CGRect(x: 0, y: canvas.height * 0.06, width: canvas.width, height: canvas.height * 0.72)
         let columns = 3
         let cell = CGSize(width: 640, height: 640 * shown.height / shown.width)
         let rows = (times.count + columns - 1) / columns
@@ -197,6 +197,7 @@ enum Workbench {
         let settings = OverlaySettings()
         let screen = CGRect(origin: .zero, size: canvas)
         let songs = cachedSongs().filter { $0.timing != .none }
+        var previews = 0, badPreviews = 0
         var cues = 0, words = 0, overlaps = 0, outside = 0, unseen = 0, wrongOrder = 0, short = 0, opening = 0
         var heroSizes: [Double] = [], otherSizes: [Double] = [], blockWidths: [Double] = []
         for song in songs {
@@ -205,6 +206,10 @@ enum Workbench {
                 cues += 1
                 if cue.end - cue.start < 0.25 { short += 1 }
                 blockWidths.append(cue.block.width)
+                if let preview = cue.preview {
+                    previews += 1
+                    if !screen.contains(preview.frame) || preview.frame.intersects(cue.block) { badPreviews += 1 }
+                }
                 for (i, word) in cue.words.enumerated() {
                     words += 1
                     if word.closed != nil { opening += 1 }
@@ -231,13 +236,14 @@ enum Workbench {
         print("Block width, pt: \(spread(blockWidths))")
         print("Overlapping words: \(overlaps)")
         print("Words outside the screen: \(outside)")
+        print("Previews: \(previews), outside the screen or on the words: \(badPreviews)")
         print("Words never shown: \(unseen)")
         print("Later rows above earlier ones: \(wrongOrder)")
         print("Cues under 0.25 s: \(short)")
         let upright = isUprightOnScreen()
         print("Second row below the first on screen, block in the middle: \(upright ? "yes" : "NO")")
         print(String(format: "Elapsed: %.1f s", ProcessInfo.processInfo.systemUptime - started))
-        if overlaps + outside + unseen + wrongOrder > 0 || !upright { exit(1) }
+        if badPreviews + overlaps + outside + unseen + wrongOrder > 0 || !upright { exit(1) }
     }
 
     /// Measured on the real layers against the window's own frame, whose y axis points up. The engine
@@ -263,6 +269,7 @@ enum Workbench {
         var seconds = 0.0
         print(String(format: "Memory at start: %.0f MB", footprint()))
         let cpu = cpuSeconds()
+        var slow: [String] = []
         for song in songs {
             guard let first = song.lines.first, let last = song.lines.last else { continue }
             seconds += last.end - first.begin
@@ -273,6 +280,7 @@ enum Workbench {
                     let moving = host.view.render(at: t, lyrics: song, settings: OverlaySettings())
                     CATransaction.flush()
                     frames.append((ProcessInfo.processInfo.systemUptime - began) * 1000)
+                    if frames.last! > 16 { slow.append(String(format: "%.0f ms at %.1f s", frames.last!, t - first.begin)) }
                     t += 1.0 / 60
                     if !moving, let score = host.view.score {
                         t = max(t, Choreography.nextChange(after: t, score: score) ?? .infinity)
@@ -287,6 +295,7 @@ enum Workbench {
         print(String(format: "Frames: %d over %.0f s of songs", frames.count, seconds))
         print(String(format: "Frame, ms (median / p99 / longest): %.2f / %.2f / %.2f",
                      frames[frames.count / 2], frames[frames.count * 99 / 100], frames.last!))
+        print("Frames over 16 ms, by time from the first word: \(slow.isEmpty ? "none" : slow.joined(separator: ", "))")
         print(String(format: "CPU: %.1f%% of one core", (cpuSeconds() - cpu) / seconds * 100))
     }
 

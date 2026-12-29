@@ -22,7 +22,7 @@ final class MenuBarController: NSObject {
     private let toggleVisibilityItem = NSMenuItem(title: "Hide", action: #selector(toggleVisibility), keyEquivalent: "l")
     private let repositionItem = NSMenuItem(title: "Move", action: #selector(toggleReposition), keyEquivalent: "")
     private let hoverFadeItem = NSMenuItem(title: "Fade under the pointer", action: #selector(toggleHoverFade), keyEquivalent: "")
-    private let nextLineItem = NSMenuItem(title: "Show the next line", action: #selector(toggleNextLine), keyEquivalent: "")
+    private let nextLineItem = NSMenuItem(title: "Show what comes next", action: #selector(toggleNextLine), keyEquivalent: "")
     private let launchAtLoginItem = NSMenuItem(title: "Open at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
     private let timingHeaderItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 
@@ -221,8 +221,6 @@ final class MenuBarController: NSObject {
 
         hoverFadeItem.state = settings.effectiveFadeOnHover ? .on : .off
 
-        // The edit look has no next line.
-        nextLineItem.isHidden = (settings.mode != .calm)
         nextLineItem.state = settings.showNextLine ? .on : .off
 
         let sign = timingOffset > 0.001 ? "+" : ""
