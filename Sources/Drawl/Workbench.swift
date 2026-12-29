@@ -62,6 +62,11 @@ enum Workbench {
         LyricLine(begin: 4.8, end: 8, text: "She is only on page two", key: "L2", songPart: "Verse", language: "en")
     ], artwork: artwork, language: "en")
 
+    /// Comes in after three seconds of music.
+    static let counted = LyricsDocument(timing: .word, source: .appleWord, lines: [
+        line([("Turn", 3.0, 3.3), ("the", 3.35, 3.5), ("page", 3.55, 4.6)])
+    ], artwork: artwork, language: "en")
+
     // MARK: - Contact sheets
 
     static func runFilmstrips(outputDir: String) throws {
@@ -78,6 +83,8 @@ enum Workbench {
             ("3_chorus", sample, [9.0, 9.35, 9.5, 10.0, 10.6, 11.2, 11.7, 12.2, 13.0, 14.8, 15.6, 17.3], edit, .gray),
             ("4_landing", sample, steps(2.12, 2.32, 12), edit, .gray),
             ("5_cut", sample, steps(4.0, 4.24, 12), edit, .gray),
+            ("9_ball", sample, steps(5.95, 6.75, 12), edit, .gray),
+            ("10_count_in", counted, [0.6, 0.8, 1.0, 1.2, 1.5, 1.7, 2.1, 2.5, 2.8, 3.0, 3.2, 3.5], edit, .darkGray),
             ("6_line_timed", lineTimed, [0.95, 1.0, 1.05, 1.15, 1.3, 2.5, 4.4, 4.78, 5.2], edit, .gray),
             ("7_white", sample, [1.25, 2.0, 3.5, 5.7, 7.7, 10.6], edit, .white),
             ("8_calm", sample, [0.5, 1.2, 2.5, 4.5, 7.4, 10.6], OverlaySettings(mode: .calm), .white)

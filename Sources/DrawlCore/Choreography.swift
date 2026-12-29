@@ -9,10 +9,11 @@ import CoreGraphics
 //
 // For singing along, words that are still to come wait in their places as outlines. A held word
 // opens up until it fills its outline, so the outline also shows how long the note is. The words
-// after those wait below them, nearly as large, and move up when it is their turn.
+// after those wait below them, nearly as large, and move up when it is their turn. A ball bounces
+// on the first word to count in, then touches every word at the moment it is sung.
 
 public struct SceneElement: Sendable, Equatable {
-    public enum Role: Sendable, Equatable { case word, hero, echo, waiting }
+    public enum Role: Sendable, Equatable { case word, hero, echo, waiting, ball }
 
     public let id: String
     public let role: Role
@@ -100,17 +101,34 @@ public final class Score: Sendable {
         public let frame: CGRect
     }
 
+    /// One touch of the ball, on top of a word: it rolls from `from` to `to` and leaves again.
+    struct Landing: Sendable {
+        let time: Double
+        let cue: Int
+        let from: CGPoint
+        let to: CGPoint
+        var leave: Double
+        /// The ball drops in from above instead of coming from the landing before.
+        var isFirst = false
+        /// The ball fades here instead of going on.
+        var isLast = false
+    }
+
     public let cues: [Cue]
     public let echoes: [Echo]
+    let landings: [Landing]
+    let ballSize: Double
     public let palette: OverlayColorPalette
     public let mode: OverlayMode
     public let isWordTimed: Bool
     let changes: [Double]
 
-    init(cues: [Cue], echoes: [Echo], palette: OverlayColorPalette, mode: OverlayMode, isWordTimed: Bool) {
+    init(cues: [Cue], echoes: [Echo], landings: [Landing] = [], ballSize: Double = 0, palette: OverlayColorPalette, mode: OverlayMode, isWordTimed: Bool) {
         self.isWordTimed = isWordTimed
         self.cues = cues
         self.echoes = echoes
+        self.landings = landings
+        self.ballSize = ballSize
         self.palette = palette
         self.mode = mode
         var times: [Double] = []
@@ -125,6 +143,7 @@ public final class Score: Sendable {
             times.append(echo.begin - Choreography.lead)
             times.append(echo.end)
         }
+        times.append(contentsOf: landings.filter(\.isFirst).map { $0.time - Choreography.drop })
         changes = times.sorted()
     }
 }
@@ -135,7 +154,11 @@ public enum Choreography {
     static let cutExit = 0.06
     static let restExit = 0.32
     /// How long the outlines stand there before the first word after a break.
-    static let countIn = 1.8
+    static let countIn = 2.7
+    /// Time between two bounces of the ball while it counts in, and how long it takes to drop in.
+    static let bounce = 0.75
+    static let drop = 0.35
+    static let ballSize = 54.0
 
     /// Size of the next words while they wait.
     static let waitingScale = 0.85
@@ -184,6 +207,10 @@ public enum Choreography {
             ))
             moving = moving || p < 1 || q > 0
         }
+        if settings.showBall, let ball = ball(at: t, score: score, settings: settings) {
+            elements.append(ball)
+            moving = true
+        }
         return LyricScene(elements: elements, block: block, isMoving: moving)
     }
 
@@ -210,25 +237,10 @@ public enum Choreography {
     ) -> ([SceneElement], Bool) {
         let still = settings.reduceMotion
         let hero = cue.words.first(where: \.isHero)
-        // The camera keeps moving in a little, so that a held frame is never dead.
-        let push = still ? 1 : 1 + 0.03 * unit((t - cue.start) / 3.2)
         // The hero's landing knocks everything around it away from it for a moment.
         let knock = still ? 0 : hero.map { bump(t - $0.begin, 0.26) } ?? 0
         let q = unit((t - cue.end) / exit)
-        var lift = still ? 0 : -(cue.isCut ? 90 : 26) * q
-        if let leave = cue.leave, !still {
-            lift = -leave.distance * leave.done(t)
-        }
-
-        // From the place below, where the block waits, to its own.
-        var here = 1.0
-        var size = push
-        if let arrive = cue.arrive {
-            here = still ? (t < arrive.start ? 0 : 1) : arrive.done(t)
-            size *= waitingScale + (1 - waitingScale) * here
-            lift += arrive.distance * (1 - here)
-            if !still { lift += cue.rise.rest(t) }
-        }
+        let (size, lift, here) = pose(cue, at: t, still: still)
 
         let center = CGPoint(x: cue.block.midX, y: cue.block.midY)
         func pushed(_ frame: CGRect) -> CGPoint {
@@ -324,6 +336,101 @@ public enum Choreography {
         let arrive = cue.arrive?.start ?? .infinity
         let waits = t < cue.start && (t < arrive ? t > cue.appear + 0.4 : t > arrive + 0.4)
         return (out + landed, !waits && (!still || t < cue.words.last!.begin + 0.2 || q > 0))
+    }
+
+    /// Where a block is at `t`: its size, how far it is from its place, and how much of the way up from
+    /// the waiting place it has done.
+    private static func pose(
+        _ cue: Score.Cue, at t: Double, still: Bool, leaves: Bool = true
+    ) -> (size: Double, lift: Double, here: Double) {
+        // The camera keeps moving in a little, so that a held frame is never dead.
+        var size = still ? 1 : 1 + 0.03 * unit((t - cue.start) / 3.2)
+        var lift = 0.0
+        if leaves, !still {
+            if let leave = cue.leave {
+                lift = -leave.distance * leave.done(t)
+            } else {
+                lift = -(cue.isCut ? 90 : 26) * unit((t - cue.end) / (cue.isCut ? cutExit : restExit))
+            }
+        }
+        // From the place below, where the block waits, to its own.
+        var here = 1.0
+        if let arrive = cue.arrive {
+            here = still ? (t < arrive.start ? 0 : 1) : arrive.done(t)
+            size *= waitingScale + (1 - waitingScale) * here
+            lift += arrive.distance * (1 - here)
+            if !still { lift += cue.rise.rest(t) }
+        }
+        return (size, lift, here)
+    }
+
+    /// The ball of a karaoke film: it touches every word at the moment it is sung.
+    private static func ball(at t: Double, score: Score, settings: OverlaySettings) -> SceneElement? {
+        let landings = score.landings
+        var lo = 0
+        var hi = landings.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if landings[mid].time <= t { lo = mid + 1 } else { hi = mid }
+        }
+        let still = settings.reduceMotion
+        // Blocks move, and the ball with them. It does not follow one that is thrown out.
+        func place(_ point: CGPoint, _ cue: Score.Cue) -> CGPoint {
+            let (size, lift, _) = pose(cue, at: t, still: still, leaves: false)
+            return CGPoint(
+                x: cue.block.midX + (point.x - cue.block.midX) * size,
+                y: cue.block.midY + (point.y - cue.block.midY) * size + lift
+            )
+        }
+        let k = score.ballSize / ballSize
+        var at: CGPoint
+        var alpha = 1.0
+        var squash = 0.0
+        if lo < landings.count, landings[lo].isFirst, t > landings[lo].time - drop {
+            let p = unit((t - landings[lo].time + drop) / drop)
+            at = place(landings[lo].from, score.cues[landings[lo].cue])
+            if !still { at.y -= 150 * k * (1 - p * p) }
+            alpha = min(1, p * 2)
+        } else if lo > 0 {
+            let last = landings[lo - 1]
+            let next = !last.isLast && lo < landings.count ? landings[lo] : nil
+            let roll = unit((t - last.time) / max(0.001, last.leave - last.time))
+            at = place(CGPoint(
+                x: last.from.x + (last.to.x - last.from.x) * roll, y: last.from.y + (last.to.y - last.from.y) * roll
+            ), score.cues[last.cue])
+            squash = still ? 0 : bump(t - last.time, 0.16)
+            if let next {
+                let off = max(last.leave, next.time - bounce)
+                let p = unit((t - off) / max(0.001, next.time - off))
+                if p > 0, !still {
+                    let to = place(next.from, score.cues[next.cue])
+                    let hop = next.time - off
+                    let high = min(at.y, to.y)
+                    let height = min(min(130, max(26, 560 * hop * hop)) * k, max(20, high - score.ballSize - 30))
+                    // Thrown up over the higher of the two words, then falling onto the next.
+                    let top = high - height
+                    let up = (at.y - top).squareRoot()
+                    let down = (to.y - top).squareRoot()
+                    at.x += (to.x - at.x) * p
+                    at.y = top + pow(p * (up + down) - up, 2)
+                    if p > 0.3 { squash = 0 }
+                }
+            } else {
+                alpha = 1 - unit((t - last.leave) / 0.25)
+                if !still { at.y -= 40 * k * (1 - alpha) }
+            }
+        } else {
+            return nil
+        }
+        guard alpha > 0 else { return nil }
+        let side = score.ballSize
+        return SceneElement(
+            id: "ball", role: .ball, shape: TypeShape(text: "", size: side, weight: 0, width: 0), opened: nil, blend: 0,
+            frame: CGRect(x: at.x - side / 2, y: at.y - side * (1 - 0.15 * squash), width: side, height: side),
+            offset: .zero, scaleX: 1 + 0.22 * squash, scaleY: 1 - 0.3 * squash,
+            opacity: alpha * min(0.75, thin(settings.opacity) * 1.25), smear: 0,
+            color: score.palette.heroColor, shadow: score.palette.haloColor
+        )
     }
 
     /// How far a held word has opened up: 0 when it lands, 1 when the singer lets go.
@@ -442,8 +549,11 @@ public enum Choreography {
                 )
             )
         }
+        let isPaired = settings.mode == .edit && settings.showNextLine
         return Score(
-            cues: cues, echoes: placedEchoes.sorted { $0.begin < $1.begin }, palette: palette,
+            cues: cues, echoes: placedEchoes.sorted { $0.begin < $1.begin },
+            landings: isPaired ? landings(cues, isWordTimed: lyrics.timing == .word) : [],
+            ballSize: ballSize * unitSize, palette: palette,
             mode: settings.mode, isWordTimed: lyrics.timing == .word
         )
     }
@@ -488,6 +598,54 @@ public enum Choreography {
                 cues[i].appear = min(cues[i].start, max(free, cues[i].start - countIn))
             }
         }
+    }
+
+    /// The way of the ball through the song.
+    private static func landings(_ cues: [Score.Cue], isWordTimed: Bool) -> [Score.Landing] {
+        var out: [Score.Landing] = []
+        func add(_ new: Score.Landing) {
+            var new = new
+            let cue = cues[new.cue]
+            var free = cue.appear
+            if let last = out.last {
+                // Too close to the one before to be a hop of its own.
+                guard new.time > last.time + 0.1 else { return }
+                let isLinked = last.cue == new.cue || (cue.waiting != nil && last.cue == new.cue - 1)
+                new.isFirst = !isWordTimed || !isLinked
+                out[out.count - 1].isLast = new.isFirst
+                out[out.count - 1].leave = min(last.leave, max(last.time, new.time - 0.2))
+                free = max(free, out[out.count - 1].leave)
+            } else {
+                new.isFirst = true
+            }
+            // Room before the word: count in on the spot.
+            let room = new.time - free - 0.3
+            let count = min(3, Int(room / bounce))
+            for k in stride(from: count, to: 0, by: -1) {
+                let time = new.time - Double(k) * bounce
+                out.append(Score.Landing(time: time, cue: new.cue, from: new.from, to: new.from, leave: time, isFirst: new.isFirst))
+                new.isFirst = false
+            }
+            out.append(new)
+        }
+        for (i, cue) in cues.enumerated() {
+            for word in isWordTimed ? cue.words : Array(cue.words.prefix(1)) {
+                func point(_ x: Double) -> CGPoint { CGPoint(x: word.frame.minX + word.frame.width * x, y: word.frame.minY) }
+                // A held word: one touch per syllable, and a roll for as long as the last one is held.
+                var touches = [word.begin]
+                for kick in word.kicks where kick > touches.last! + 0.18 { touches.append(kick) }
+                for (n, touch) in touches.enumerated() {
+                    let isHeld = isWordTimed && n == touches.count - 1 && word.end - touch >= 0.5
+                    let x = touches.count == 1 && isHeld ? 0.14 : (Double(n) + 0.5) / Double(touches.count)
+                    add(Score.Landing(
+                        time: touch, cue: i, from: point(x), to: point(isHeld ? 0.86 : x),
+                        leave: isHeld ? min(word.end, cue.end) : touch
+                    ))
+                }
+            }
+        }
+        if !out.isEmpty { out[out.count - 1].isLast = true }
+        return out
     }
 
     private static func first<T>(_ list: [T]) -> T? { list.first }

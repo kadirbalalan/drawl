@@ -548,6 +548,32 @@ final class DrawlCoreTests: XCTestCase {
         XCTAssertEqual(try middle(3.8), s.cues[1].block.midY, accuracy: 12)
     }
 
+    func testBallTouchesEveryWordWhenItIsSungAndCountsIn() throws {
+        let s = score([words([("one", 9, 9.2), ("two", 9.5, 9.7), ("three", 10, 10.2)])])
+        func ball(_ t: Double, _ settings: OverlaySettings = OverlaySettings()) -> CGRect? {
+            Choreography.scene(at: t, score: s, settings: settings).elements.first { $0.role == .ball }?.frame
+        }
+        for word in s.cues.flatMap(\.words) {
+            let touch = try XCTUnwrap(ball(word.begin))
+            XCTAssertEqual(touch.midX, word.frame.midX, accuracy: 6)
+            XCTAssertEqual(touch.maxY, word.frame.minY, accuracy: 6)
+            // Between two words it is in the air.
+            XCTAssertLessThan(try XCTUnwrap(ball(word.begin - 0.12)).maxY, touch.maxY - 10)
+        }
+        // Three bounces on the first word before it is sung, and nothing long before.
+        XCTAssertEqual(s.landings.filter { $0.time < 8.99 }.map { ($0.time * 100).rounded() / 100 }, [6.75, 7.5, 8.25])
+        XCTAssertNil(ball(5))
+        XCTAssertNil(ball(9, OverlaySettings(showBall: false)))
+        XCTAssertTrue(score([words(held)], OverlaySettings(showNextLine: false)).landings.isEmpty)
+    }
+
+    func testSettingsSavedBeforeTheBallKeepTheirValues() throws {
+        let old = #"{"mode":"edit","sizePreset":"large","opacity":0.2349,"showNextLine":true,"reduceMotion":false,"fadeOnHoverEdit":false,"fadeOnHoverCalm":true}"#
+        let read = try JSONDecoder().decode(OverlaySettings.self, from: Data(old.utf8))
+        XCTAssertEqual(read, OverlaySettings(sizePreset: .large, opacity: 0.2349))
+        XCTAssertTrue(read.showBall)
+    }
+
     func testNothingIsPreviewedAcrossALongBreak() {
         let s = score([words([("one", 1, 1.4)]), words([("two", 9, 9.4)])])
         XCTAssertNil(s.cues[1].waiting)

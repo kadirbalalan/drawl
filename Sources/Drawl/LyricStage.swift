@@ -149,7 +149,7 @@ final class LyricStage {
             node.container.opacity = Float(element.opacity)
             if node.isOutline { reshape(node, element) }
 
-            if element.role == .waiting { continue }
+            if element.role == .waiting || element.role == .ball { continue }
             for (i, copy) in node.copies.dropLast().enumerated() {
                 let distance = Double(node.copies.count - 1 - i) * element.smear
                 copy.isHidden = element.smear < 0.02
@@ -193,6 +193,17 @@ final class LyricStage {
                 layer.opacity = opacity
                 node.copies.append(layer)
             }
+        } else if element.role == .ball {
+            let layer = CAShapeLayer()
+            let side = element.shape.size
+            layer.path = CGPath(ellipseIn: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), transform: nil)
+            layer.fillColor = element.color.cgColor
+            layer.shadowPath = layer.path
+            layer.shadowColor = element.shadow.cgColor
+            layer.shadowOpacity = 0.7
+            layer.shadowRadius = side * 0.16
+            layer.shadowOffset = .zero
+            node.copies.append(layer)
         } else if node.isOutline {
             for i in 0..<count {
                 let layer = CAShapeLayer()
@@ -217,7 +228,12 @@ final class LyricStage {
             }
         }
         node.copies.forEach { node.container.addSublayer($0) }
-        root.addSublayer(node.container)
+        // The ball stays in front. `render(in:)` goes by the order of the layers, not by zPosition.
+        if element.role != .ball, let ball = nodes["ball"] {
+            root.insertSublayer(node.container, below: ball.container)
+        } else {
+            root.addSublayer(node.container)
+        }
         nodes[element.id] = node
         return node
     }

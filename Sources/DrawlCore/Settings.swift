@@ -51,6 +51,7 @@ public struct OverlaySettings: Sendable, Equatable, Codable {
     public var sizePreset: OverlaySizePreset
     public var opacity: Double
     public var showNextLine: Bool
+    public var showBall: Bool
     public var reduceMotion: Bool
     public var fadeOnHoverEdit: Bool
     public var fadeOnHoverCalm: Bool
@@ -60,6 +61,7 @@ public struct OverlaySettings: Sendable, Equatable, Codable {
         sizePreset: OverlaySizePreset = .medium,
         opacity: Double = 0.24,
         showNextLine: Bool = true,
+        showBall: Bool = true,
         reduceMotion: Bool = false,
         fadeOnHoverEdit: Bool = false,
         fadeOnHoverCalm: Bool = true
@@ -68,9 +70,26 @@ public struct OverlaySettings: Sendable, Equatable, Codable {
         self.sizePreset = sizePreset
         self.opacity = min(1.0, max(0.1, opacity))
         self.showNextLine = showNextLine
+        self.showBall = showBall
         self.reduceMotion = reduceMotion
         self.fadeOnHoverEdit = fadeOnHoverEdit
         self.fadeOnHoverCalm = fadeOnHoverCalm
+    }
+
+    /// Settings saved by an older version lack the newer keys: those keep their defaults.
+    public init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        let usual = OverlaySettings()
+        self.init(
+            mode: try saved.decodeIfPresent(OverlayMode.self, forKey: .mode) ?? usual.mode,
+            sizePreset: try saved.decodeIfPresent(OverlaySizePreset.self, forKey: .sizePreset) ?? usual.sizePreset,
+            opacity: try saved.decodeIfPresent(Double.self, forKey: .opacity) ?? usual.opacity,
+            showNextLine: try saved.decodeIfPresent(Bool.self, forKey: .showNextLine) ?? usual.showNextLine,
+            showBall: try saved.decodeIfPresent(Bool.self, forKey: .showBall) ?? usual.showBall,
+            reduceMotion: try saved.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? usual.reduceMotion,
+            fadeOnHoverEdit: try saved.decodeIfPresent(Bool.self, forKey: .fadeOnHoverEdit) ?? usual.fadeOnHoverEdit,
+            fadeOnHoverCalm: try saved.decodeIfPresent(Bool.self, forKey: .fadeOnHoverCalm) ?? usual.fadeOnHoverCalm
+        )
     }
 
     public var effectiveFadeOnHover: Bool {
