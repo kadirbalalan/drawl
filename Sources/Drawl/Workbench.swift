@@ -83,7 +83,7 @@ enum Workbench {
             ("3_chorus", sample, [9.0, 9.35, 9.5, 10.0, 10.6, 11.2, 11.7, 12.2, 13.0, 14.8, 15.6, 17.3], edit, .gray),
             ("4_landing", sample, steps(2.12, 2.32, 12), edit, .gray),
             ("5_cut", sample, steps(4.0, 4.24, 12), edit, .gray),
-            ("9_ball", sample, steps(5.95, 6.75, 12), edit, .gray),
+            ("9_fill", sample, steps(5.95, 6.75, 12), edit, .gray),
             ("10_count_in", counted, [0.6, 0.8, 1.0, 1.2, 1.5, 1.7, 2.1, 2.5, 2.8, 3.0, 3.2, 3.5], edit, .darkGray),
             ("6_line_timed", lineTimed, [0.95, 1.0, 1.05, 1.15, 1.3, 2.5, 4.4, 4.78, 5.2], edit, .gray),
             ("7_white", sample, [1.25, 2.0, 3.5, 5.7, 7.7, 10.6], edit, .white),
@@ -204,15 +204,22 @@ enum Workbench {
         let settings = OverlaySettings()
         let screen = CGRect(origin: .zero, size: canvas)
         let songs = cachedSongs().filter { $0.timing != .none }
-        var previews = 0, badPreviews = 0, badEchoes = 0
+        var previews = 0, badPreviews = 0, badEchoes = 0, counts = 0, badCounts = 0
         var cues = 0, words = 0, overlaps = 0, outside = 0, unseen = 0, wrongOrder = 0, short = 0, opening = 0
         var heroSizes: [Double] = [], otherSizes: [Double] = [], blockWidths: [Double] = []
         for song in songs {
             let score = Choreography.score(for: song, settings: settings, canvas: canvas)
+            counts += score.counts.count
             for echo in score.echoes {
                 for cue in score.cues where cue.appear < echo.end && cue.end > echo.begin {
                     if echo.frame.intersects(cue.block) || echo.frame.intersects(cue.waiting ?? .null) { badEchoes += 1 }
                 }
+            }
+            for count in score.counts {
+                let hits = score.cues.contains { $0.appear < count.begin + 0.8 && $0.end > count.begin
+                        // During a countdown the block after the first one is still waiting.
+                        && ($0.waiting ?? $0.block).intersects(count.frame) }
+                if hits || !screen.contains(count.frame) { badCounts += 1 }
             }
             for (i, cue) in score.cues.enumerated() {
                 cues += 1
@@ -251,6 +258,7 @@ enum Workbench {
         print("Overlapping words: \(overlaps)")
         print("Words outside the screen: \(outside)")
         print("Blocks waiting below another: \(previews), outside the screen, on the words or off centre: \(badPreviews)")
+        print("Countdown numbers: \(counts), outside the screen or on the words: \(badCounts)")
         print("Echoes on the words: \(badEchoes)")
         print("Words never shown: \(unseen)")
         print("Later rows above earlier ones: \(wrongOrder)")
@@ -258,7 +266,7 @@ enum Workbench {
         let upright = isUprightOnScreen()
         print("Second row below the first on screen, block in the middle: \(upright ? "yes" : "NO")")
         print(String(format: "Elapsed: %.1f s", ProcessInfo.processInfo.systemUptime - started))
-        if badEchoes + badPreviews + overlaps + outside + unseen + wrongOrder > 0 || !upright { exit(1) }
+        if badCounts + badEchoes + badPreviews + overlaps + outside + unseen + wrongOrder > 0 || !upright { exit(1) }
     }
 
     /// Measured on the real layers against the window's own frame, whose y axis points up. The engine

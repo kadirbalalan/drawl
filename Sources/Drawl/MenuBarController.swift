@@ -22,7 +22,7 @@ final class MenuBarController: NSObject {
     private let toggleVisibilityItem = NSMenuItem(title: "Hide", action: #selector(toggleVisibility), keyEquivalent: "l")
     private let repositionItem = NSMenuItem(title: "Move", action: #selector(toggleReposition), keyEquivalent: "")
     private let hoverFadeItem = NSMenuItem(title: "Fade under the pointer", action: #selector(toggleHoverFade), keyEquivalent: "")
-    private let ballItem = NSMenuItem(title: "Bouncing ball", action: #selector(toggleBall), keyEquivalent: "")
+    private let timingItem = NSMenuItem(title: "Show when to sing", action: #selector(toggleTiming), keyEquivalent: "")
     private let nextLineItem = NSMenuItem(title: "Show what comes next", action: #selector(toggleNextLine), keyEquivalent: "")
     private let launchAtLoginItem = NSMenuItem(title: "Open at login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
     private let timingHeaderItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -143,8 +143,8 @@ final class MenuBarController: NSObject {
 
         nextLineItem.target = self
         menu.addItem(nextLineItem)
-        ballItem.target = self
-        menu.addItem(ballItem)
+        timingItem.target = self
+        menu.addItem(timingItem)
 
         let timingMenuItem = NSMenuItem(title: "Timing", action: nil, keyEquivalent: "")
         let timingSubmenu = NSMenu()
@@ -225,9 +225,9 @@ final class MenuBarController: NSObject {
         hoverFadeItem.state = settings.effectiveFadeOnHover ? .on : .off
 
         nextLineItem.state = settings.showNextLine ? .on : .off
-        // The ball lands on the waiting words, so it needs them.
-        ballItem.isHidden = settings.mode != .edit || !settings.showNextLine
-        ballItem.state = settings.showBall ? .on : .off
+        // It is the waiting words that fill, so it needs them.
+        timingItem.isHidden = settings.mode != .edit || !settings.showNextLine
+        timingItem.state = settings.showTiming ? .on : .off
 
         let sign = timingOffset > 0.001 ? "+" : ""
         timingHeaderItem.title = String(format: "Now: %@%.1f s", sign, timingOffset)
@@ -277,8 +277,8 @@ final class MenuBarController: NSObject {
         onSettingsChanged?(settings)
     }
 
-    @objc private func toggleBall() {
-        settings.showBall.toggle()
+    @objc private func toggleTiming() {
+        settings.showTiming.toggle()
         syncMenuState()
         onSettingsChanged?(settings)
     }

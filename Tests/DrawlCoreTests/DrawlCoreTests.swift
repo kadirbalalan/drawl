@@ -548,30 +548,34 @@ final class DrawlCoreTests: XCTestCase {
         XCTAssertEqual(try middle(3.8), s.cues[1].block.midY, accuracy: 12)
     }
 
-    func testBallTouchesEveryWordWhenItIsSungAndCountsIn() throws {
-        let s = score([words([("one", 9, 9.2), ("two", 9.5, 9.7), ("three", 10, 10.2)])])
-        func ball(_ t: Double, _ settings: OverlaySettings = OverlaySettings()) -> CGRect? {
-            Choreography.scene(at: t, score: s, settings: settings).elements.first { $0.role == .ball }?.frame
+    func testOutlinesFillAtOneSpeedAndAreFullWhenSung() throws {
+        let s = score([words([("one", 9, 9.2), ("two", 9.5, 9.7), ("three", 10, 10.9)])])
+        func level(_ text: String, _ t: Double, _ settings: OverlaySettings = OverlaySettings()) throws -> Double {
+            try XCTUnwrap(Choreography.scene(at: t, score: s, settings: settings).elements
+                .first { $0.role == .waiting && $0.shape.text == text }).level
         }
         for word in s.cues.flatMap(\.words) {
-            let touch = try XCTUnwrap(ball(word.begin))
-            XCTAssertEqual(touch.midX, word.frame.midX, accuracy: 6)
-            XCTAssertEqual(touch.maxY, word.frame.minY, accuracy: 6)
-            // Between two words it is in the air.
-            XCTAssertLessThan(try XCTUnwrap(ball(word.begin - 0.12)).maxY, touch.maxY - 10)
+            let hit = word.begin - Choreography.lead
+            XCTAssertEqual(try level(word.shape.text, hit - 0.01), 0.99, accuracy: 0.001)
+            XCTAssertEqual(try level(word.shape.text, hit - 0.5), 0.5, accuracy: 0.001)
+            XCTAssertEqual(try level(word.shape.text, hit - 1.2), 0)
         }
-        // Three bounces on the first word before it is sung, and nothing long before.
-        XCTAssertEqual(s.landings.filter { $0.time < 8.99 }.map { ($0.time * 100).rounded() / 100 }, [6.75, 7.5, 8.25])
-        XCTAssertNil(ball(5))
-        XCTAssertNil(ball(9, OverlaySettings(showBall: false)))
-        XCTAssertTrue(score([words(held)], OverlaySettings(showNextLine: false)).landings.isEmpty)
+        XCTAssertEqual(try level("one", 8.8, OverlaySettings(showTiming: false)), 0)
+        XCTAssertTrue(Choreography.scene(at: 8.5, score: s, settings: OverlaySettings()).isMoving)
     }
 
-    func testSettingsSavedBeforeTheBallKeepTheirValues() throws {
+    func testCountsDownAfterABreakOnly() {
+        let s = score([words([("one", 9, 9.4)]), words([("two", 9.8, 10.2)]), words([("three", 20, 20.4)])])
+        XCTAssertEqual(s.counts.map(\.shape.text), ["3", "2", "1", "3", "2", "1"])
+        XCTAssertEqual(s.counts.last!.begin, 20 - Choreography.beat, accuracy: 0.001)
+        XCTAssertTrue(score([words(held)], OverlaySettings(showNextLine: false)).counts.isEmpty)
+    }
+
+    func testSettingsSavedByAnOlderVersionKeepTheirValues() throws {
         let old = #"{"mode":"edit","sizePreset":"large","opacity":0.2349,"showNextLine":true,"reduceMotion":false,"fadeOnHoverEdit":false,"fadeOnHoverCalm":true}"#
         let read = try JSONDecoder().decode(OverlaySettings.self, from: Data(old.utf8))
         XCTAssertEqual(read, OverlaySettings(sizePreset: .large, opacity: 0.2349))
-        XCTAssertTrue(read.showBall)
+        XCTAssertTrue(read.showTiming)
     }
 
     func testNothingIsPreviewedAcrossALongBreak() {

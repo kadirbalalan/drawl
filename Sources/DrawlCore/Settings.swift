@@ -51,7 +51,7 @@ public struct OverlaySettings: Sendable, Equatable, Codable {
     public var sizePreset: OverlaySizePreset
     public var opacity: Double
     public var showNextLine: Bool
-    public var showBall: Bool
+    public var showTiming: Bool
     public var reduceMotion: Bool
     public var fadeOnHoverEdit: Bool
     public var fadeOnHoverCalm: Bool
@@ -61,7 +61,7 @@ public struct OverlaySettings: Sendable, Equatable, Codable {
         sizePreset: OverlaySizePreset = .medium,
         opacity: Double = 0.24,
         showNextLine: Bool = true,
-        showBall: Bool = true,
+        showTiming: Bool = true,
         reduceMotion: Bool = false,
         fadeOnHoverEdit: Bool = false,
         fadeOnHoverCalm: Bool = true
@@ -70,7 +70,7 @@ public struct OverlaySettings: Sendable, Equatable, Codable {
         self.sizePreset = sizePreset
         self.opacity = min(1.0, max(0.1, opacity))
         self.showNextLine = showNextLine
-        self.showBall = showBall
+        self.showTiming = showTiming
         self.reduceMotion = reduceMotion
         self.fadeOnHoverEdit = fadeOnHoverEdit
         self.fadeOnHoverCalm = fadeOnHoverCalm
@@ -85,7 +85,7 @@ public struct OverlaySettings: Sendable, Equatable, Codable {
             sizePreset: try saved.decodeIfPresent(OverlaySizePreset.self, forKey: .sizePreset) ?? usual.sizePreset,
             opacity: try saved.decodeIfPresent(Double.self, forKey: .opacity) ?? usual.opacity,
             showNextLine: try saved.decodeIfPresent(Bool.self, forKey: .showNextLine) ?? usual.showNextLine,
-            showBall: try saved.decodeIfPresent(Bool.self, forKey: .showBall) ?? usual.showBall,
+            showTiming: try saved.decodeIfPresent(Bool.self, forKey: .showTiming) ?? usual.showTiming,
             reduceMotion: try saved.decodeIfPresent(Bool.self, forKey: .reduceMotion) ?? usual.reduceMotion,
             fadeOnHoverEdit: try saved.decodeIfPresent(Bool.self, forKey: .fadeOnHoverEdit) ?? usual.fadeOnHoverEdit,
             fadeOnHoverCalm: try saved.decodeIfPresent(Bool.self, forKey: .fadeOnHoverCalm) ?? usual.fadeOnHoverCalm

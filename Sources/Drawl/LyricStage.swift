@@ -102,6 +102,40 @@ final class LyricStage {
     let root = CALayer()
     let pictures = WordPictures()
 
+    /// The part of a waiting word that has filled, from the bottom, with a bright edge on top.
+    @MainActor
+    private final class Fill {
+        let clips: [CALayer]
+        private let box: CGRect
+        private let edge: CGFloat
+
+        init(path: CGPath, box: CGRect, color: CGColor, edge: CGFloat) {
+            self.box = box
+            self.edge = edge
+            clips = [Float(0.3), 1].map { opacity in
+                let clip = CALayer()
+                clip.masksToBounds = true
+                clip.isHidden = true
+                clip.opacity = opacity
+                let letters = CAShapeLayer()
+                letters.path = path
+                letters.fillColor = color
+                clip.addSublayer(letters)
+                return clip
+            }
+        }
+
+        func set(_ level: Double) {
+            let top = box.maxY - box.height * level
+            for (clip, height) in zip(clips, [box.maxY - top, min(edge, box.maxY - top)]) {
+                clip.isHidden = level <= 0
+                // Bounds in the letters' own coordinates, so that they stay where they are.
+                clip.bounds = CGRect(x: box.minX, y: top, width: box.width, height: height)
+                clip.position = CGPoint(x: box.midX, y: top + height / 2)
+            }
+        }
+    }
+
     private final class Node {
         let container = CALayer()
         /// Trailing copies first, the word itself last.
@@ -112,6 +146,7 @@ final class LyricStage {
         var blend = -1.0
         /// Where a held word starts from.
         var start: CGPath?
+        var fill: Fill?
 
         init(isOutline: Bool, shape: TypeShape, color: DrawlCore.RGBColor) {
             self.isOutline = isOutline
@@ -149,7 +184,10 @@ final class LyricStage {
             node.container.opacity = Float(element.opacity)
             if node.isOutline { reshape(node, element) }
 
-            if element.role == .waiting || element.role == .ball { continue }
+            if element.role == .waiting {
+                node.fill?.set(element.level)
+                continue
+            }
             for (i, copy) in node.copies.dropLast().enumerated() {
                 let distance = Double(node.copies.count - 1 - i) * element.smear
                 copy.isHidden = element.smear < 0.02
@@ -183,6 +221,12 @@ final class LyricStage {
             var place = CGAffineTransform(translationX: -ink.midX, y: -ink.midY).scaledBy(x: k, y: k)
             let path = LyricType.edge(settled).copy(using: &place)
             let line = max(2, settled.size * 0.011)
+            let letters = element.closed.map { LyricType.seated($0, in: settled) } ?? LyricType.outline(settled).path
+            if let filling = letters.copy(using: &place) {
+                let fill = Fill(path: filling, box: filling.boundingBoxOfPath, color: element.color.cgColor, edge: line * 2)
+                node.fill = fill
+                fill.clips.forEach { node.container.addSublayer($0) }
+            }
             for (color, width, opacity) in [(element.shadow, line * 2.4, 0.35), (element.color, line, 1)] as [(DrawlCore.RGBColor, CGFloat, Float)] {
                 let layer = CAShapeLayer()
                 layer.path = path
@@ -193,17 +237,6 @@ final class LyricStage {
                 layer.opacity = opacity
                 node.copies.append(layer)
             }
-        } else if element.role == .ball {
-            let layer = CAShapeLayer()
-            let side = element.shape.size
-            layer.path = CGPath(ellipseIn: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), transform: nil)
-            layer.fillColor = element.color.cgColor
-            layer.shadowPath = layer.path
-            layer.shadowColor = element.shadow.cgColor
-            layer.shadowOpacity = 0.7
-            layer.shadowRadius = side * 0.16
-            layer.shadowOffset = .zero
-            node.copies.append(layer)
         } else if node.isOutline {
             for i in 0..<count {
                 let layer = CAShapeLayer()
@@ -228,12 +261,7 @@ final class LyricStage {
             }
         }
         node.copies.forEach { node.container.addSublayer($0) }
-        // The ball stays in front. `render(in:)` goes by the order of the layers, not by zPosition.
-        if element.role != .ball, let ball = nodes["ball"] {
-            root.insertSublayer(node.container, below: ball.container)
-        } else {
-            root.addSublayer(node.container)
-        }
+        root.addSublayer(node.container)
         nodes[element.id] = node
         return node
     }
