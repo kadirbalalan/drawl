@@ -521,19 +521,36 @@ final class DrawlCoreTests: XCTestCase {
         func waiting(_ t: Double, _ settings: OverlaySettings = OverlaySettings()) -> [String] {
             Choreography.scene(at: t, score: s, settings: settings).elements.filter { $0.role == .waiting }.map(\.shape.text)
         }
-        XCTAssertEqual(waiting(0.5), ["you", "are", "somewhere"])
-        XCTAssertEqual(waiting(1.25), ["are", "somewhere"])
+        XCTAssertEqual(waiting(0.5), ["you", "are", "somewhere", "close"])
+        XCTAssertEqual(waiting(1.25), ["are", "somewhere", "close"])
         // The held word is still filling its outline, and has filled it when the singer lets go.
-        XCTAssertEqual(waiting(2.4), ["somewhere"])
-        XCTAssertEqual(waiting(3.6), [])
+        XCTAssertEqual(waiting(2.4), ["somewhere", "close"])
+        XCTAssertEqual(waiting(3.6), ["close"])
+        XCTAssertEqual(waiting(3.9), [])
         XCTAssertEqual(waiting(1.25, OverlaySettings(showNextLine: false)), [])
-        XCTAssertEqual(s.cues.first?.preview?.shape.text, "close")
-        XCTAssertNil(s.cues.last?.preview)
+    }
+
+    func testNextWordsWaitLargeBelowAndMoveUpInTime() throws {
+        let s = score([words(held)])
+        XCTAssertEqual(s.cues.count, 2)
+        let below = try XCTUnwrap(s.cues[1].waiting)
+        XCTAssertNil(s.cues[0].waiting)
+        XCTAssertGreaterThan(below.minY, s.cues[0].block.maxY)
+        XCTAssertEqual(below.height, s.cues[1].block.height * Choreography.waitingScale, accuracy: 0.5)
+        XCTAssertEqual((s.cues[0].block.minY + below.maxY) / 2, canvas.height / 2, accuracy: 1)
+        func middle(_ t: Double) throws -> Double {
+            let word = try XCTUnwrap(Choreography.scene(at: t, score: s, settings: OverlaySettings())
+                .elements.last { $0.shape.text == "close" })
+            return word.frame.midY + word.offset.y
+        }
+        XCTAssertEqual(try middle(2.5), below.midY, accuracy: 2)
+        // In its place, give or take the bounce, when it is sung.
+        XCTAssertEqual(try middle(3.8), s.cues[1].block.midY, accuracy: 12)
     }
 
     func testNothingIsPreviewedAcrossALongBreak() {
         let s = score([words([("one", 1, 1.4)]), words([("two", 9, 9.4)])])
-        XCTAssertNil(s.cues[0].preview)
+        XCTAssertNil(s.cues[1].waiting)
         XCTAssertTrue(Choreography.scene(at: 5, score: s, settings: OverlaySettings()).elements.isEmpty)
         XCTAssertFalse(Choreography.scene(at: 8, score: s, settings: OverlaySettings()).elements.isEmpty)
     }

@@ -8,7 +8,8 @@ import CoreGraphics
 // lands condensed and opens up for as long as it is held; quick words stay small and narrow.
 //
 // For singing along, words that are still to come wait in their places as outlines. A held word
-// opens up until it fills its outline, so the outline also shows how long the note is.
+// opens up until it fills its outline, so the outline also shows how long the note is. The words
+// after those wait below them, nearly as large, and move up when it is their turn.
 
 public struct SceneElement: Sendable, Equatable {
     public enum Role: Sendable, Equatable { case word, hero, echo, waiting }
@@ -53,7 +54,7 @@ public final class Score: Sendable {
         public let shape: TypeShape
         /// Narrower start of a held word, which opens up from its middle.
         public let closed: TypeShape?
-        public let frame: CGRect
+        public internal(set) var frame: CGRect
         public let kicks: [Double]
     }
 
@@ -63,17 +64,32 @@ public final class Score: Sendable {
         public let end: Double
         /// True when the next cue follows at once: the words are thrown out instead of fading.
         public let isCut: Bool
-        public let words: [Word]
-        public let block: CGRect
+        public internal(set) var words: [Word]
+        public internal(set) var block: CGRect
         /// When the outlines come up. After a break that is a while before the first word.
         public internal(set) var appear: Double
-        /// The words after this cue, small, below the block.
-        public internal(set) var preview: Preview?
+        /// Where the block waits, below the words before it, and its move up from there.
+        public internal(set) var waiting: CGRect?
+        var arrive: Move?
+        /// The move of the block below, which pushes this one up and off.
+        var leave: Move?
+        /// How the block comes up into its waiting place.
+        var rise = Move(start: 0, length: 0.25, distance: 80)
+
+        mutating func moveUp(_ distance: Double) {
+            block.origin.y -= distance
+            for i in words.indices { words[i].frame.origin.y -= distance }
+        }
     }
 
-    public struct Preview: Sendable {
-        public let shape: TypeShape
-        public let frame: CGRect
+    struct Move: Sendable {
+        let start: Double
+        let length: Double
+        let distance: Double
+
+        /// What is still to go at `t`.
+        func rest(_ t: Double) -> Double { distance * (1 - done(t)) }
+        func done(_ t: Double) -> Double { Choreography.easeOut((t - start) / length) }
     }
 
     public struct Echo: Sendable {
@@ -102,6 +118,7 @@ public final class Score: Sendable {
             times.append(cue.appear)
             times.append(cue.start)
             times.append(cue.end)
+            times.append(contentsOf: [cue.arrive, cue.leave].compactMap { $0?.start })
             times.append(contentsOf: cue.words.map { $0.begin - Choreography.lead })
         }
         for echo in echoes {
@@ -120,7 +137,10 @@ public enum Choreography {
     /// How long the outlines stand there before the first word after a break.
     static let countIn = 1.8
 
-    /// Outlines and small type have little ink, so they need more opacity than the large words to be read.
+    /// Size of the next words while they wait.
+    static let waitingScale = 0.85
+
+    /// Outlines have little ink, so they need more opacity than the large words to be read.
     static func thin(_ opacity: Double) -> Double { min(0.9, opacity * 1.9) }
 
     // MARK: - Evaluation
@@ -137,22 +157,14 @@ public enum Choreography {
         var block = CGRect.zero
         var moving = false
 
-        // The cue being thrown out goes first, so that the new one lands on top of it.
-        for index in [lo - 2, lo - 1] where index >= 0 {
+        // The cue being thrown out goes first, so that the new one lands on top of it. The last one waits.
+        for index in max(0, lo - 4)..<max(0, lo) {
             let cue = cues[index]
             let exit = cue.isCut ? cutExit : restExit
             guard t < cue.end + exit else { continue }
-            if t < cue.end { block = cue.block }
-            if let preview = cue.preview {
-                let p = unit((t - cue.appear) / 0.18)
-                let q = unit((t - cue.end) / exit)
-                elements.append(SceneElement(
-                    id: "\(index).preview", role: .echo, shape: preview.shape, opened: nil, blend: 0, frame: preview.frame,
-                    offset: CGPoint(x: 0, y: settings.reduceMotion ? 0 : (1 - easeOut(p)) * 12 - q * 30),
-                    scaleX: 1, scaleY: 1, opacity: p * (1 - q) * thin(settings.opacity), smear: 0,
-                    color: score.palette.textColor, shadow: score.palette.haloColor
-                ))
-                moving = moving || p < 1 || q > 0
+            if t < cue.end {
+                let place = cue.waiting.flatMap { t < cue.arrive?.start ?? 0 ? $0 : nil } ?? cue.block
+                block = block.isEmpty ? place : block.union(place)
             }
             let drawn = score.mode == .edit
                 ? edit(cue, at: t, exit: exit, score: score, settings: settings)
@@ -187,8 +199,10 @@ public enum Choreography {
         return lo < times.count ? times[lo] : nil
     }
 
-    public static func nextCue(after t: Double, score: Score) -> Score.Cue? {
-        score.cues.first { $0.appear > t }
+    /// The next two cues that are not on screen yet.
+    public static func nextCues(after t: Double, score: Score) -> ArraySlice<Score.Cue> {
+        guard let i = score.cues.firstIndex(where: { $0.appear > t }) else { return [] }
+        return score.cues[i...].prefix(2)
     }
 
     private static func edit(
@@ -201,16 +215,29 @@ public enum Choreography {
         // The hero's landing knocks everything around it away from it for a moment.
         let knock = still ? 0 : hero.map { bump(t - $0.begin, 0.26) } ?? 0
         let q = unit((t - cue.end) / exit)
-        let lift = still ? 0 : -(cue.isCut ? 90 : 26) * q
+        var lift = still ? 0 : -(cue.isCut ? 90 : 26) * q
+        if let leave = cue.leave, !still {
+            lift = -leave.distance * leave.done(t)
+        }
+
+        // From the place below, where the block waits, to its own.
+        var here = 1.0
+        var size = push
+        if let arrive = cue.arrive {
+            here = still ? (t < arrive.start ? 0 : 1) : arrive.done(t)
+            size *= waitingScale + (1 - waitingScale) * here
+            lift += arrive.distance * (1 - here)
+            if !still { lift += cue.rise.rest(t) }
+        }
 
         let center = CGPoint(x: cue.block.midX, y: cue.block.midY)
         func pushed(_ frame: CGRect) -> CGPoint {
-            CGPoint(x: (frame.midX - center.x) * (push - 1), y: (frame.midY - center.y) * (push - 1) + lift)
+            CGPoint(x: (frame.midX - center.x) * (size - 1), y: (frame.midY - center.y) * (size - 1) + lift)
         }
 
         var out: [SceneElement] = []
         var landed: [SceneElement] = []
-        let shown = unit((t - cue.appear) / (cue.appear < cue.start ? 0.3 : 0.1))
+        let shown = unit((t - cue.appear) / (cue.waiting != nil ? 0.2 : cue.appear < cue.start ? 0.3 : 0.1))
         for (index, word) in cue.words.enumerated() {
             let entrance = still ? 0.12 : lead
             let p = unit((t - word.begin + lead) / entrance)
@@ -222,8 +249,8 @@ public enum Choreography {
                     if let hero, knock > 0, !word.isHero { place.y += (word.row < hero.row ? -1 : 1) * 16 * knock }
                     out.append(SceneElement(
                         id: word.id + ".waiting", role: .waiting, shape: word.shape, opened: nil, blend: 0,
-                        frame: word.frame, offset: place, scaleX: push, scaleY: push,
-                        opacity: shown * (1 - filled) * (1 - q) * (1 - q) * thin(settings.opacity), smear: 0,
+                        frame: word.frame, offset: place, scaleX: size, scaleY: size,
+                        opacity: shown * (0.85 + 0.15 * here) * (1 - filled) * (1 - q) * (1 - q) * thin(settings.opacity), smear: 0,
                         color: word.isHero ? score.palette.heroColor : score.palette.textColor,
                         shadow: score.palette.haloColor
                     ))
@@ -288,13 +315,14 @@ public enum Choreography {
             landed.append(SceneElement(
                 id: word.id, role: word.isHero ? .hero : .word, shape: shape, opened: opened, blend: blend,
                 isSeated: opened != nil && settings.showNextLine,
-                frame: frame, offset: CGPoint(x: dx, y: dy), scaleX: sx * push, scaleY: sy * push,
+                frame: frame, offset: CGPoint(x: dx, y: dy), scaleX: sx * size, scaleY: sy * size,
                 opacity: alpha * (1 - q) * (1 - q) * settings.opacity, smear: smear,
                 color: word.isHero ? score.palette.heroColor : score.palette.textColor,
                 shadow: score.palette.haloColor
             ))
         }
-        let waits = t > cue.appear + 0.3 && t < cue.start
+        let arrive = cue.arrive?.start ?? .infinity
+        let waits = t < cue.start && (t < arrive ? t > cue.appear + 0.4 : t > arrive + 0.4)
         return (out + landed, !waits && (!still || t < cue.words.last!.begin + 0.2 || q > 0))
     }
 
@@ -393,16 +421,23 @@ public enum Choreography {
             let end = holds ? next : min(next, max(draft.sungUntil, draft.start + 0.6) + 0.35)
             cues.append(draft.make(end, holds))
         }
-        if settings.mode == .edit, settings.showNextLine { lookAhead(&cues, canvas: canvas, unitSize: unitSize) }
+        if settings.mode == .edit, settings.showNextLine { lookAhead(&cues, canvas: canvas) }
         let echoSize = (settings.mode == .edit ? 54 : settings.sizePreset.calmFontSize * 0.68) * unitSize
         let placedEchoes = echoes.enumerated().map { i, echo -> Score.Echo in
             var shape = TypeShape(text: echo.text, size: echoSize, weight: 600, width: 100)
             shape.size *= min(1, canvas.width * 0.7 / LyricType.ink(shape).width)
             let ink = LyricType.ink(shape)
+            var baseline = canvas.height * (settings.mode == .edit ? 0.84 : 0.95)
+            if settings.mode == .edit {
+                // Below everything that is on screen with it.
+                let low = cues.filter { $0.appear < echo.end + restExit && $0.end > echo.begin - lead }
+                    .map { max($0.block.maxY, $0.waiting?.maxY ?? 0) }.max() ?? 0
+                baseline = min(canvas.height * 0.96, max(baseline, low + 24 * unitSize - ink.minY))
+            }
             return Score.Echo(
                 id: "echo\(i)", begin: echo.begin, end: max(echo.end, echo.begin + 0.4), shape: shape,
                 frame: CGRect(
-                    x: (canvas.width - ink.width) / 2, y: canvas.height * (settings.mode == .edit ? 0.84 : 0.95) + ink.minY,
+                    x: (canvas.width - ink.width) / 2, y: baseline + ink.minY,
                     width: ink.width, height: ink.height
                 )
             )
@@ -413,32 +448,45 @@ public enum Choreography {
         )
     }
 
-    /// Gives every cue the words that follow it, and lets the outlines come up early after a break.
-    private static func lookAhead(_ cues: inout [Score.Cue], canvas: CGSize, unitSize: Double) {
+    /// Puts every cue in a pair with the one after it, the pair in the middle of the screen, and lets
+    /// the outlines come up early after a break.
+    private static func lookAhead(_ cues: inout [Score.Cue], canvas: CGSize) {
+        let gap = canvas.height * 0.06
+        let heights = cues.map { $0.block.height }
         for i in cues.indices {
-            let free = i > 0 ? (cues[i - 1].isCut ? cues[i].start : cues[i - 1].end + 0.25) : -10
-            cues[i].appear = min(cues[i].start, max(free, cues[i].start - countIn))
+            let isLast = i + 1 == cues.count || cues[i + 1].start - cues[i].end >= 2.5
+            let height = heights[i] + (isLast ? 0 : gap + heights[i + 1] * waitingScale)
+            cues[i].moveUp(cues[i].block.minY - (canvas.height - height) / 2)
 
-            // The rest of the line, or else the next one. What is left of a line may be too short to
-            // read ahead by: then the next one follows it, set apart.
-            var text = ""
-            var last = cues[i]
-            for next in cues[(i + 1)...] {
-                let words = next.words.map(\.shape.text).joined(separator: " ")
-                let isFirst = text.isEmpty
-                guard next.start - last.end < 2.5 else { break }
-                let isNewLine = !isFirst && next.line != last.line
-                guard isFirst || text.count + words.count < 48, !isNewLine || text.count < 14 else { break }
-                text += (isFirst ? "" : isNewLine ? "     " : " ") + words
-                last = next
+            if i > 0, cues[i].start - cues[i - 1].end < 2.5 {
+                // The next words are on screen from the moment the ones before them are the current ones.
+                let width = cues[i].block.width * waitingScale
+                let place = CGRect(
+                    x: (canvas.width - width) / 2, y: cues[i - 1].block.maxY + gap,
+                    width: width, height: heights[i] * waitingScale
+                )
+                cues[i].waiting = place
+                // All blocks move as one strip. In a cut the move starts early enough to be over when
+                // the first word is hit.
+                let cut = cues[i - 1].isCut
+                func move(_ distance: Double) -> Score.Move {
+                    Score.Move(start: cues[i - 1].end - (cut ? 0.1 : 0), length: cut ? 0.22 : 0.4, distance: distance)
+                }
+                cues[i].arrive = move(place.midY - cues[i].block.midY)
+                cues[i - 1].leave = move(place.minY - cues[i].block.minY)
+                if let before = cues[i - 1].arrive, let from = cues[i - 1].waiting {
+                    cues[i].rise = Score.Move(
+                        start: before.start, length: before.length, distance: from.maxY - cues[i - 1].block.maxY
+                    )
+                    cues[i].appear = before.start
+                } else {
+                    cues[i].appear = cues[i - 1].appear
+                    cues[i].rise = Score.Move(start: cues[i].appear, length: 0.25, distance: 80)
+                }
+            } else {
+                let free = i > 0 ? cues[i - 1].end + 0.25 : -10
+                cues[i].appear = min(cues[i].start, max(free, cues[i].start - countIn))
             }
-            guard !text.isEmpty else { continue }
-            var shape = TypeShape(text: text, size: 42 * unitSize, weight: 620, width: 100)
-            shape.size *= min(1, canvas.width * 0.7 / LyricType.ink(shape).width)
-            let ink = LyricType.ink(shape)
-            cues[i].preview = Score.Preview(shape: shape, frame: CGRect(
-                x: (canvas.width - ink.width) / 2, y: canvas.height * 0.9 + ink.minY, width: ink.width, height: ink.height
-            ))
         }
     }
 
@@ -495,7 +543,10 @@ public enum Choreography {
         let loud = line.isChorusOrRefrain ? 1.12 : 1.0
         let preset = settings.sizePreset.editScaleMultiplier
         let maxWidth = min(canvas.width * 0.9, canvas.width * 0.6 * preset * loud)
-        let maxHeight = min(canvas.height * 0.56, canvas.height * 0.4 * preset * loud)
+        // With the next words below, two blocks share the screen.
+        let maxHeight = settings.showNextLine
+            ? min(canvas.height * 0.41, canvas.height * 0.36 * preset * loud)
+            : min(canvas.height * 0.56, canvas.height * 0.4 * preset * loud)
         let cap = 470 * unitSize * preset
         var rows: [Row] = []
 

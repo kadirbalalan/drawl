@@ -244,7 +244,9 @@ final class LyricStage {
     /// Window-independent rectangle of a word on screen, for tests.
     func box(of id: String, in layer: CALayer) -> CGRect? {
         guard let node = nodes[id] else { return nil }
-        return node.container.convert(node.copies.last?.frame ?? .zero, to: layer)
+        // A shape layer has no size of its own.
+        let path = (node.copies.last as? CAShapeLayer)?.path?.boundingBoxOfPath
+        return node.container.convert(path ?? node.copies.last?.frame ?? .zero, to: layer)
     }
 }
 
@@ -317,18 +319,14 @@ final class LyricOverlayView: NSView {
 
     /// Draws the next words before they are due, off the main thread, so that a cut never waits for them.
     private func prepareNext(after t: Double, score: Score, scale: CGFloat) {
-        guard let cue = Choreography.nextCue(after: t, score: score), cue.start != prepared else { return }
-        prepared = cue.start
+        let cues = Choreography.nextCues(after: t, score: score)
+        guard let first = cues.first, first.start != prepared else { return }
+        prepared = first.start
         let pictures = stage.pictures
         let palette = score.palette
         let hollow = settings.showNextLine && settings.mode == .edit
         workshop.async {
-            if let preview = cue.preview {
-                _ = pictures.picture(.init(
-                    shape: preview.shape, color: palette.textColor, shadow: palette.haloColor, scale: scale
-                ))
-            }
-            for word in cue.words {
+            for word in cues.flatMap(\.words) {
                 if hollow { _ = LyricType.edge(word.shape) }
                 if word.isHero {
                     _ = LyricType.outline(word.shape)

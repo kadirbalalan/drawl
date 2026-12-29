@@ -77,7 +77,7 @@ enum Workbench {
             ("2_fast", sample, [6.15, 6.35, 6.55, 6.75, 6.95, 7.2, 7.45, 7.7, 8.0, 8.4, 8.7, 8.95], edit, .gray),
             ("3_chorus", sample, [9.0, 9.35, 9.5, 10.0, 10.6, 11.2, 11.7, 12.2, 13.0, 14.8, 15.6, 17.3], edit, .gray),
             ("4_landing", sample, steps(2.12, 2.32, 12), edit, .gray),
-            ("5_cut", sample, steps(4.11, 4.31, 12), edit, .gray),
+            ("5_cut", sample, steps(4.0, 4.24, 12), edit, .gray),
             ("6_line_timed", lineTimed, [0.95, 1.0, 1.05, 1.15, 1.3, 2.5, 4.4, 4.78, 5.2], edit, .gray),
             ("7_white", sample, [1.25, 2.0, 3.5, 5.7, 7.7, 10.6], edit, .white),
             ("8_calm", sample, [0.5, 1.2, 2.5, 4.5, 7.4, 10.6], OverlaySettings(mode: .calm), .white)
@@ -93,7 +93,7 @@ enum Workbench {
         _ settings: OverlaySettings, _ ground: NSColor, to url: URL
     ) throws {
         // The part of the screen where the words live.
-        let shown = CGRect(x: 0, y: canvas.height * 0.06, width: canvas.width, height: canvas.height * 0.72)
+        let shown = CGRect(x: 0, y: canvas.height * 0.06, width: canvas.width, height: canvas.height * 0.88)
         let columns = 3
         let cell = CGSize(width: 640, height: 640 * shown.height / shown.width)
         let rows = (times.count + columns - 1) / columns
@@ -197,18 +197,25 @@ enum Workbench {
         let settings = OverlaySettings()
         let screen = CGRect(origin: .zero, size: canvas)
         let songs = cachedSongs().filter { $0.timing != .none }
-        var previews = 0, badPreviews = 0
+        var previews = 0, badPreviews = 0, badEchoes = 0
         var cues = 0, words = 0, overlaps = 0, outside = 0, unseen = 0, wrongOrder = 0, short = 0, opening = 0
         var heroSizes: [Double] = [], otherSizes: [Double] = [], blockWidths: [Double] = []
         for song in songs {
             let score = Choreography.score(for: song, settings: settings, canvas: canvas)
-            for cue in score.cues {
+            for echo in score.echoes {
+                for cue in score.cues where cue.appear < echo.end && cue.end > echo.begin {
+                    if echo.frame.intersects(cue.block) || echo.frame.intersects(cue.waiting ?? .null) { badEchoes += 1 }
+                }
+            }
+            for (i, cue) in score.cues.enumerated() {
                 cues += 1
                 if cue.end - cue.start < 0.25 { short += 1 }
                 blockWidths.append(cue.block.width)
-                if let preview = cue.preview {
+                if let waiting = cue.waiting {
                     previews += 1
-                    if !screen.contains(preview.frame) || preview.frame.intersects(cue.block) { badPreviews += 1 }
+                    let before = score.cues[i - 1].block
+                    if !screen.contains(waiting) || waiting.minY < before.maxY { badPreviews += 1 }
+                    if abs(before.minY + waiting.maxY - canvas.height) > 2 { badPreviews += 1 }
                 }
                 for (i, word) in cue.words.enumerated() {
                     words += 1
@@ -236,29 +243,38 @@ enum Workbench {
         print("Block width, pt: \(spread(blockWidths))")
         print("Overlapping words: \(overlaps)")
         print("Words outside the screen: \(outside)")
-        print("Previews: \(previews), outside the screen or on the words: \(badPreviews)")
+        print("Blocks waiting below another: \(previews), outside the screen, on the words or off centre: \(badPreviews)")
+        print("Echoes on the words: \(badEchoes)")
         print("Words never shown: \(unseen)")
         print("Later rows above earlier ones: \(wrongOrder)")
         print("Cues under 0.25 s: \(short)")
         let upright = isUprightOnScreen()
         print("Second row below the first on screen, block in the middle: \(upright ? "yes" : "NO")")
         print(String(format: "Elapsed: %.1f s", ProcessInfo.processInfo.systemUptime - started))
-        if badPreviews + overlaps + outside + unseen + wrongOrder > 0 || !upright { exit(1) }
+        if badEchoes + badPreviews + overlaps + outside + unseen + wrongOrder > 0 || !upright { exit(1) }
     }
 
     /// Measured on the real layers against the window's own frame, whose y axis points up. The engine
     /// alone cannot tell: the words were once laid out correctly and still shown upside down.
     private static func isUprightOnScreen() -> Bool {
         let host = makeHost()
-        host.view.render(at: 1.3, lyrics: sample, settings: OverlaySettings())
-        guard let frame = host.view.superview?.layer, let cue = host.view.score?.cues.first,
-              let top = cue.words.first(where: { $0.row == 0 }), let below = cue.words.first(where: { $0.row == 1 }),
-              let first = host.view.stage.box(of: top.id, in: frame),
-              let second = host.view.stage.box(of: below.id, in: frame) else {
+        // Before the first word everything is an outline: the first block and the one below it.
+        host.view.render(at: 0.4, lyrics: sample, settings: OverlaySettings())
+        guard let frame = host.view.superview?.layer, let cues = host.view.score?.cues, cues.count > 1,
+              let top = cues[0].words.first(where: { $0.row == 0 }), let below = cues[0].words.first(where: { $0.row == 1 }),
+              let last = cues[1].words.last,
+              let highest = host.view.stage.box(of: top.id + ".waiting", in: frame),
+              let lowest = host.view.stage.box(of: last.id + ".waiting", in: frame) else {
             return false
         }
-        let middle = (max(first.maxY, second.maxY) + min(first.minY, second.minY)) / 2
-        return second.midY < first.minY && abs(middle - canvas.height * 0.5) < 20
+        host.view.render(at: 1.3, lyrics: sample, settings: OverlaySettings())
+        guard let first = host.view.stage.box(of: top.id, in: frame),
+              let second = host.view.stage.box(of: below.id, in: frame),
+              let waiting = host.view.stage.box(of: last.id + ".waiting", in: frame) else {
+            return false
+        }
+        let middle = (highest.maxY + lowest.minY) / 2
+        return second.midY < first.minY && waiting.midY < second.minY && abs(middle - canvas.height * 0.5) < 20
     }
 
     /// 60 frames per song second through the real layers, without waiting between frames.

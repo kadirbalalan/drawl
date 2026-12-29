@@ -18,8 +18,8 @@ The voice drives it.
 - That word also takes the most vivid colour of the album cover.
 - Words still to come wait in their places as outlines, so you can sing along. A held word swells until it fills its
   outline: when it is full, let go. After a break the outlines come up almost two seconds early.
-- What comes after that is in small type at the bottom.
-- Background vocals run small, below the block.
+- The words after those wait below them, nearly as large, and move up when it is their turn.
+- Background vocals run small, below the rest.
 
 If you want something quieter, the Calm look shows one line at the bottom of the screen.
 
