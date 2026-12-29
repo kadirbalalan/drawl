@@ -1,0 +1,558 @@
+import Foundation
+import CoreGraphics
+
+// The scene is a pure function of song time. A `Score` is worked out once per song and size:
+// what is on screen, where, and when it is hit. `scene(at:)` then only evaluates curves.
+//
+// The voice drives the type: a word is as large and as wide as it is long to sing. A held word
+// lands condensed and opens up for as long as it is held; quick words stay small and narrow.
+
+public struct SceneElement: Sendable, Equatable {
+    public enum Role: Sendable, Equatable { case word, hero, echo }
+
+    public let id: String
+    public let role: Role
+    public let shape: TypeShape
+    /// Set while a held word opens up: the outline is `shape` blended towards this by `blend`.
+    public let opened: TypeShape?
+    public let blend: Double
+    /// Ink box in top-down canvas points, before the transform below.
+    public let frame: CGRect
+    public let offset: CGPoint
+    public let scaleX: Double
+    public let scaleY: Double
+    public let opacity: Double
+    /// 1 at the start of an entrance, 0 once the word has landed. Drives the trailing copies.
+    public let smear: Double
+    public let color: RGBColor
+    public let shadow: RGBColor
+}
+
+public struct LyricScene: Sendable, Equatable {
+    public let elements: [SceneElement]
+    /// Resting box of the words on screen, for the pointer and for repositioning.
+    public let block: CGRect
+    /// False when the next frame would look the same until `Choreography.nextChange`.
+    public let isMoving: Bool
+
+    public static let empty = LyricScene(elements: [], block: .zero, isMoving: false)
+}
+
+public final class Score: Sendable {
+    public struct Word: Sendable {
+        public let id: String
+        public let row: Int
+        public let begin: Double
+        public let end: Double
+        public let isHero: Bool
+        public let shape: TypeShape
+        /// Narrower start of a held word, which opens up from its middle.
+        public let closed: TypeShape?
+        public let frame: CGRect
+        public let kicks: [Double]
+    }
+
+    public struct Cue: Sendable {
+        public let line: Int
+        public let start: Double
+        public let end: Double
+        /// True when the next cue follows at once: the words are thrown out instead of fading.
+        public let isCut: Bool
+        public let words: [Word]
+        public let block: CGRect
+    }
+
+    public struct Echo: Sendable {
+        public let id: String
+        public let begin: Double
+        public let end: Double
+        public let shape: TypeShape
+        public let frame: CGRect
+    }
+
+    public let cues: [Cue]
+    public let echoes: [Echo]
+    public let palette: OverlayColorPalette
+    public let mode: OverlayMode
+    public let isWordTimed: Bool
+    let changes: [Double]
+
+    init(cues: [Cue], echoes: [Echo], palette: OverlayColorPalette, mode: OverlayMode, isWordTimed: Bool) {
+        self.isWordTimed = isWordTimed
+        self.cues = cues
+        self.echoes = echoes
+        self.palette = palette
+        self.mode = mode
+        var times: [Double] = []
+        for cue in cues {
+            times.append(cue.start)
+            times.append(cue.end)
+            times.append(contentsOf: cue.words.map { $0.begin - Choreography.lead })
+        }
+        for echo in echoes {
+            times.append(echo.begin - Choreography.lead)
+            times.append(echo.end)
+        }
+        changes = times.sorted()
+    }
+}
+
+public enum Choreography {
+    /// Entrances start this long before the word is sung, so that they land on it.
+    public static let lead = 0.07
+    static let cutExit = 0.06
+    static let restExit = 0.32
+
+    // MARK: - Evaluation
+
+    public static func scene(at t: Double, score: Score, settings: OverlaySettings) -> LyricScene {
+        let cues = score.cues
+        var lo = 0
+        var hi = cues.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cues[mid].start <= t { lo = mid + 1 } else { hi = mid }
+        }
+        var elements: [SceneElement] = []
+        var block = CGRect.zero
+        var moving = false
+
+        // The cue being thrown out goes first, so that the new one lands on top of it.
+        for index in [lo - 2, lo - 1] where index >= 0 {
+            let cue = cues[index]
+            let exit = cue.isCut ? cutExit : restExit
+            guard t < cue.end + exit else { continue }
+            if t < cue.end { block = cue.block }
+            let drawn = score.mode == .edit
+                ? edit(cue, at: t, exit: exit, score: score, settings: settings)
+                : calm(cue, at: t, exit: exit, score: score, settings: settings)
+            elements += drawn.0
+            moving = moving || drawn.1
+        }
+
+        if let echo = score.echoes.last(where: { $0.begin - lead <= t && t < $0.end + restExit }) {
+            let p = unit((t - echo.begin + lead) / 0.14)
+            let q = unit((t - echo.end) / restExit)
+            elements.append(SceneElement(
+                id: echo.id, role: .echo, shape: echo.shape, opened: nil, blend: 0, frame: echo.frame,
+                offset: CGPoint(x: 0, y: settings.reduceMotion ? 0 : (1 - easeOut(p)) * 18 - q * 10),
+                scaleX: 1, scaleY: 1, opacity: p * (1 - q) * 0.68 * settings.opacity, smear: 0,
+                color: score.palette.textColor, shadow: score.palette.haloColor
+            ))
+            moving = moving || p < 1 || q > 0
+        }
+        return LyricScene(elements: elements, block: block, isMoving: moving)
+    }
+
+    /// The next time something starts to change, for sleeping through still stretches.
+    public static func nextChange(after t: Double, score: Score) -> Double? {
+        let times = score.changes
+        var lo = 0
+        var hi = times.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if times[mid] <= t + 0.002 { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < times.count ? times[lo] : nil
+    }
+
+    public static func nextCue(after t: Double, score: Score) -> Score.Cue? {
+        score.cues.first { $0.start > t }
+    }
+
+    private static func edit(
+        _ cue: Score.Cue, at t: Double, exit: Double, score: Score, settings: OverlaySettings
+    ) -> ([SceneElement], Bool) {
+        let still = settings.reduceMotion
+        let hero = cue.words.first(where: \.isHero)
+        // The camera keeps moving in a little, so that a held frame is never dead.
+        let push = still ? 1 : 1 + 0.03 * unit((t - cue.start) / 3.2)
+        // The hero's landing knocks everything around it away from it for a moment.
+        let knock = still ? 0 : hero.map { bump(t - $0.begin, 0.26) } ?? 0
+        let q = unit((t - cue.end) / exit)
+        let lift = still ? 0 : -(cue.isCut ? 90 : 26) * q
+
+        var out: [SceneElement] = []
+        for (index, word) in cue.words.enumerated() {
+            let entrance = still ? 0.12 : lead
+            let p = unit((t - word.begin + lead) / entrance)
+            guard t >= word.begin - lead else { continue }
+            let after = t - word.begin
+            var dx = 0.0, dy = 0.0, sx = 1.0, sy = 1.0, smear = 0.0
+            var alpha = still ? p : min(1, p * 2.4)
+
+            if !still {
+                if word.isHero {
+                    // Slams in from the front, gives on impact, and answers every sung syllable.
+                    let s = 1 + 0.75 * pow(1 - p, 1.4) - 0.05 * bump(after, 0.24)
+                    sx = s
+                    sy = s
+                    for kick in word.kicks {
+                        let k = 0.045 * bump(t - kick, 0.22)
+                        sx += k
+                        sy += k
+                    }
+                } else {
+                    // Thrown up from below, stretched by its own speed, and a touch past its place.
+                    dy = word.frame.height * (0.62 * pow(1 - p, 1.6) - 0.05 * bump(after, 0.2))
+                    sy = 1 + 0.3 * (1 - p)
+                    sx = 1 - 0.1 * (1 - p)
+                    if let hero, knock > 0 {
+                        dy += (word.row < hero.row ? -1 : 1) * 16 * knock
+                    }
+                }
+                smear = 1 - p
+            }
+
+            // A sung word steps back once the next one lands. The hero does not.
+            if !word.isHero, score.isWordTimed, let next = cue.words[(index + 1)...].first(where: { $0.begin > word.begin + 0.05 }) {
+                alpha *= 1 - 0.2 * unit((t - next.begin) / 0.16)
+            }
+
+            var shape = word.shape
+            var opened: TypeShape?
+            var blend = 0.0
+            var frame = word.frame
+            if let closed = word.closed, !still {
+                blend = 1 - pow(1 - unit(after / max(0.2, word.end - word.begin)), 1.8)
+                if blend < 1 {
+                    shape = closed
+                    opened = word.shape
+                    let from = LyricType.ink(closed)
+                    let width = from.width + (frame.width - from.width) * blend
+                    frame.origin.x += (frame.width - width) / 2
+                    frame.size.width = width
+                } else {
+                    blend = 0
+                }
+            }
+
+            let center = CGPoint(x: cue.block.midX, y: cue.block.midY)
+            dx += (frame.midX - center.x) * (push - 1)
+            dy += (frame.midY - center.y) * (push - 1) + lift
+            out.append(SceneElement(
+                id: word.id, role: word.isHero ? .hero : .word, shape: shape, opened: opened, blend: blend,
+                frame: frame, offset: CGPoint(x: dx, y: dy), scaleX: sx * push, scaleY: sy * push,
+                opacity: alpha * (1 - q) * (1 - q) * settings.opacity, smear: smear,
+                color: word.isHero ? score.palette.heroColor : score.palette.textColor,
+                shadow: score.palette.haloColor
+            ))
+        }
+        return (out, !still || t < cue.words.last!.begin + 0.2 || q > 0)
+    }
+
+    /// Small, quiet line at the bottom: every word is there from the start and lights up when sung.
+    private static func calm(
+        _ cue: Score.Cue, at t: Double, exit: Double, score: Score, settings: OverlaySettings
+    ) -> ([SceneElement], Bool) {
+        let p = unit((t - cue.start) / 0.24)
+        let q = unit((t - cue.end) / exit)
+        let dy = settings.reduceMotion ? 0 : (1 - easeOut(p)) * 14 - q * 14
+        var moving = p < 1 || q > 0
+        let out = cue.words.map { word -> SceneElement in
+            let lit = unit((t - word.begin + 0.04) / 0.14)
+            if lit > 0 && lit < 1 { moving = true }
+            let level = word.row < 0 ? 0.5 : 0.5 + 0.5 * lit
+            return SceneElement(
+                id: word.id, role: .word, shape: word.shape, opened: nil, blend: 0, frame: word.frame,
+                offset: CGPoint(x: 0, y: dy), scaleX: 1, scaleY: 1,
+                opacity: level * p * (1 - q) * settings.opacity, smear: 0,
+                color: score.palette.textColor, shadow: score.palette.haloColor
+            )
+        }
+        return (out, moving)
+    }
+
+    // MARK: - Score
+
+    public static func score(for lyrics: LyricsDocument, settings: OverlaySettings, canvas: CGSize) -> Score {
+        let palette = OverlayColorPalette.from(artwork: lyrics.artwork)
+        guard lyrics.timing != .none, canvas.width > 100 else {
+            return Score(cues: [], echoes: [], palette: palette, mode: settings.mode, isWordTimed: false)
+        }
+        let lines = lyrics.lines
+        let unitSize = min(canvas.width / 1728, canvas.height / 1117)
+        var drafts: [(line: Int, start: Double, sungUntil: Double, make: (Double, Bool) -> Score.Cue)] = []
+        var echoes: [(text: String, begin: Double, end: Double)] = []
+
+        for (index, line) in lines.enumerated() {
+            for vocal in line.backgroundVocals {
+                echoes.append((LyricCasing.trimmed(vocal.text), vocal.begin, vocal.end))
+            }
+            let next = index + 1 < lines.count ? lines[index + 1] : nil
+
+            if settings.mode == .calm {
+                let words = calmWords(line, index, lyrics, settings, next, canvas)
+                guard !words.isEmpty else { continue }
+                let block = words.filter { $0.row >= 0 }.reduce(CGRect.null) { $0.union($1.frame) }
+                let start = max(line.begin - 0.3, index > 0 ? min(line.begin, lines[index - 1].end) : -1)
+                drafts.append((index, start, line.end, { end, cut in
+                    Score.Cue(line: index, start: start, end: end, isCut: cut, words: words, block: block)
+                }))
+                continue
+            }
+
+            let tokens = BeatSplitter.extractTokens(from: line, lyrics: lyrics)
+            guard !tokens.isEmpty else { continue }
+            let repeats = index > 0 && lines[index - 1].text.caseInsensitiveCompare(line.text) == .orderedSame
+            // Two voices: once the next line starts, what is left of this one goes on as an echo.
+            let cutoff = lyrics.timing == .word ? (next?.begin ?? .infinity) - lead : .infinity
+            let late = tokens.filter { $0.begin >= cutoff }
+            if let first = late.first, let last = late.last, first.index > 0 {
+                echoes.append((late.map { LyricCasing.trimmed($0.text) }.joined(separator: " "), first.begin, last.end))
+            }
+
+            let beats = BeatSplitter.computeBeats(
+                for: line, lineIndex: index, lyrics: lyrics, nextLine: next, isRepeatAlternate: repeats
+            )
+            for beat in beats {
+                var words = beat.wordIndices.filter { $0 < tokens.count }.map { tokens[$0] }
+                if first(late)?.index ?? 0 > 0 { words.removeAll { $0.begin >= cutoff } }
+                guard let first = words.first, let last = words.last else { continue }
+                let placed = compose(
+                    words, heroIndex: beat.heroWordIndex, line: line, lineIndex: index, beat: beat.beatIndex,
+                    lyrics: lyrics, settings: settings, canvas: canvas, unitSize: unitSize
+                )
+                let block = placed.reduce(CGRect.null) { $0.union($1.frame) }
+                let start = first.begin - lead
+                let until = lyrics.timing == .line ? line.end : last.end
+                drafts.append((index, start, until, { end, cut in
+                    Score.Cue(line: index, start: start, end: end, isCut: cut, words: placed, block: block)
+                }))
+            }
+        }
+
+        drafts.sort { $0.start < $1.start }
+        var cues: [Score.Cue] = []
+        for (i, draft) in drafts.enumerated() {
+            let next = i + 1 < drafts.count ? drafts[i + 1].start : .infinity
+            // A short breath is not worth an empty screen: hold the words until the next ones come.
+            let holds = next - draft.sungUntil < 1.1
+            let end = holds ? next : min(next, max(draft.sungUntil, draft.start + 0.6) + 0.35)
+            cues.append(draft.make(end, holds))
+        }
+        let echoSize = (settings.mode == .edit ? 54 : settings.sizePreset.calmFontSize * 0.68) * unitSize
+        let placedEchoes = echoes.enumerated().map { i, echo -> Score.Echo in
+            var shape = TypeShape(text: echo.text, size: echoSize, weight: 600, width: 100)
+            shape.size *= min(1, canvas.width * 0.7 / LyricType.ink(shape).width)
+            let ink = LyricType.ink(shape)
+            return Score.Echo(
+                id: "echo\(i)", begin: echo.begin, end: max(echo.end, echo.begin + 0.4), shape: shape,
+                frame: CGRect(
+                    x: (canvas.width - ink.width) / 2, y: canvas.height * (settings.mode == .edit ? 0.84 : 0.95) + ink.minY,
+                    width: ink.width, height: ink.height
+                )
+            )
+        }
+        return Score(
+            cues: cues, echoes: placedEchoes.sorted { $0.begin < $1.begin }, palette: palette,
+            mode: settings.mode, isWordTimed: lyrics.timing == .word
+        )
+    }
+
+    private static func first<T>(_ list: [T]) -> T? { list.first }
+
+    // MARK: - Composition
+
+    private struct Row {
+        var tokens: [BeatSplitter.RawToken]
+        var size: Double
+        var weight: Double
+        var width: Double
+        var isHero = false
+
+        /// Space between words, wider where the letters themselves are wider.
+        func gap(_ width: Double? = nil) -> Double { size * (0.24 + 0.15 * (width ?? self.width) / 100) }
+        func shape(_ token: BeatSplitter.RawToken) -> TypeShape {
+            TypeShape(text: LyricCasing.trimmed(token.text), size: size, weight: weight, width: width)
+        }
+        func inkWidth() -> Double {
+            tokens.reduce(0) { $0 + LyricType.ink(shape($1)).width } + gap() * Double(tokens.count - 1)
+        }
+        func inkTop() -> Double { tokens.map { -LyricType.ink(shape($0)).minY }.max() ?? 0 }
+        func inkBottom() -> Double { max(0, tokens.map { LyricType.ink(shape($0)).maxY }.max() ?? 0) }
+
+        /// Opens or closes the letters until the row is `target` wide at its size.
+        mutating func fit(_ target: Double, _ range: ClosedRange<Double>) {
+            let k = size / LyricType.referenceSize
+            func measure(_ w: Double) -> Double {
+                tokens.reduce(0) {
+                    $0 + LyricType.referenceInkWidth(LyricCasing.trimmed($1.text), weight: weight, width: w) * k
+                } + gap(w) * Double(tokens.count - 1)
+            }
+            var lo = range.lowerBound
+            var hi = range.upperBound
+            if measure(hi) <= target {
+                width = hi
+            } else {
+                for _ in 0..<12 {
+                    let mid = (lo + hi) / 2
+                    if measure(mid) <= target { lo = mid } else { hi = mid }
+                }
+                width = lo.rounded()
+            }
+            let real = inkWidth()
+            if real > target { size *= target / real }
+        }
+    }
+
+    private static func compose(
+        _ tokens: [BeatSplitter.RawToken], heroIndex: Int?, line: LyricLine, lineIndex: Int, beat: Int,
+        lyrics: LyricsDocument, settings: OverlaySettings, canvas: CGSize, unitSize: Double
+    ) -> [Score.Word] {
+        let loud = line.isChorusOrRefrain ? 1.12 : 1.0
+        let preset = settings.sizePreset.editScaleMultiplier
+        let maxWidth = min(canvas.width * 0.9, canvas.width * 0.6 * preset * loud)
+        let maxHeight = min(canvas.height * 0.56, canvas.height * 0.4 * preset * loud)
+        let cap = 470 * unitSize * preset
+        var rows: [Row] = []
+
+        if let h = tokens.firstIndex(where: { $0.index == heroIndex }), lyrics.timing == .word {
+            let hero = tokens[h]
+            let held = unit((hero.end - hero.begin - 0.3) / 1.0)
+            let before = Array(tokens[..<h])
+            let after = Array(tokens[(h + 1)...])
+            // The longer it is sung, the more of the frame it takes.
+            let room = maxHeight * (before.isEmpty && after.isEmpty ? 0.86 : before.isEmpty || after.isEmpty ? 0.68 : 0.54)
+            var big = Row(tokens: [hero], size: 100, weight: 900, width: 100, isHero: true)
+            big.size = min(cap, 100 * room / max(1, big.inkTop() + big.inkBottom()))
+            big.fit(maxWidth * (0.74 + 0.26 * held), (46 + 24 * held)...150)
+            let width = big.inkWidth()
+
+            func support(_ words: [BeatSplitter.RawToken]) {
+                guard !words.isEmpty else { return }
+                for part in rowsOf(words, count: textLength(words) > 26 ? 2 : 1) {
+                    var row = Row(tokens: part, size: 0, weight: 760, width: 100)
+                    row.size = min(220, max(120, big.size / unitSize * 0.5)) * unitSize * min(1.2, preset)
+                    row.fit(max(width, maxWidth * 0.62), 62...100)
+                    rows.append(row)
+                }
+            }
+            support(before)
+            rows.append(big)
+            support(after)
+        } else {
+            // No word stands out: a slab whose rows share one width, letters opened or closed to fill it.
+            let length = textLength(tokens)
+            let wanted = length <= 9 ? 1 : length <= 22 ? 2 : length <= 40 ? 3 : 4
+            let parts = rowsOf(tokens, count: min(wanted, tokens.count))
+            let target = maxWidth * (parts.count == 1 ? 0.8 : 0.88)
+            var size = min(cap * 0.62, maxHeight * 0.92 / (Double(parts.count) * 0.92))
+            for part in parts {
+                var probe = Row(tokens: part, size: size, weight: 860, width: 58)
+                probe.width = 58
+                size = min(size, size * target / max(1, probe.inkWidth()))
+            }
+            rows = parts.map { part in
+                var row = Row(tokens: part, size: size, weight: 860, width: 100)
+                row.fit(target, 58...150)
+                // Too short to fill the slab even fully open: let it grow instead.
+                row.size *= min(1.3, max(1, target / row.inkWidth()))
+                return row
+            }
+        }
+
+        let gap = 0.075 * (rows.map(\.size).min() ?? 0) + 0.04 * (rows.map(\.size).max() ?? 0)
+        func height() -> Double { rows.reduce(0) { $0 + $1.inkTop() + $1.inkBottom() } + gap * Double(rows.count - 1) }
+        let tall = height()
+        if tall > maxHeight { for i in rows.indices { rows[i].size *= maxHeight / tall } }
+
+        let blockWidth = rows.map { $0.inkWidth() }.max() ?? 0
+        let blockHeight = height()
+        let left = (canvas.width - blockWidth) / 2
+        var y = (canvas.height - blockHeight) / 2
+
+        var out: [Score.Word] = []
+        for (r, row) in rows.enumerated() {
+            let baseline = y + row.inkTop()
+            var x = left + (blockWidth - row.inkWidth()) / 2
+            for token in row.tokens {
+                let shape = row.shape(token)
+                let ink = LyricType.ink(shape)
+                let duration = token.end - token.begin
+                var closed: TypeShape?
+                if row.isHero, duration >= 0.5 {
+                    var start = shape
+                    start.width = max(30, (shape.width - 30 - 35 * unit((duration - 0.5) / 1.2)).rounded())
+                    if start.width < shape.width - 8 { closed = start }
+                }
+                // Line-timed songs have no word times: the line is dealt out quickly instead.
+                let begin = lyrics.timing == .word ? token.begin : token.begin + Double(out.count) * 0.05
+                out.append(Score.Word(
+                    id: "\(lineIndex).\(beat).\(token.index)", row: r, begin: begin, end: token.end,
+                    isHero: row.isHero, shape: shape, closed: closed,
+                    frame: CGRect(x: x, y: baseline + ink.minY, width: ink.width, height: ink.height),
+                    kicks: row.isHero ? token.syllables.dropFirst().map(\.begin) : []
+                ))
+                x += ink.width + row.gap()
+            }
+            y = baseline + row.inkBottom() + gap
+        }
+        return out
+    }
+
+    private static func calmWords(
+        _ line: LyricLine, _ index: Int, _ lyrics: LyricsDocument, _ settings: OverlaySettings,
+        _ next: LyricLine?, _ canvas: CGSize
+    ) -> [Score.Word] {
+        var out: [Score.Word] = []
+        var baseline = canvas.height * 0.86
+        func add(_ source: LyricLine, size: Double, ghost: Bool) {
+            let tokens = BeatSplitter.extractTokens(from: source, lyrics: lyrics)
+            guard !tokens.isEmpty else { return }
+            var rows = [Row(tokens: tokens, size: size, weight: 620, width: 100)]
+            if rows[0].inkWidth() > canvas.width * 0.72, !ghost {
+                rows = rowsOf(tokens, count: 2).map { Row(tokens: $0, size: size, weight: 620, width: 100) }
+            }
+            for (r, original) in rows.enumerated() {
+                var row = original
+                row.size *= min(1, canvas.width * 0.8 / row.inkWidth())
+                var x = (canvas.width - row.inkWidth()) / 2
+                for token in row.tokens {
+                    let shape = row.shape(token)
+                    let ink = LyricType.ink(shape)
+                    out.append(Score.Word(
+                        id: "\(index).\(ghost ? "next" : "now").\(token.index)", row: ghost ? -1 : r,
+                        begin: token.begin, end: token.end, isHero: false, shape: shape, closed: nil,
+                        frame: CGRect(x: x, y: baseline + ink.minY, width: ink.width, height: ink.height), kicks: []
+                    ))
+                    x += ink.width + row.gap()
+                }
+                baseline += size * 1.2
+            }
+        }
+        add(line, size: settings.sizePreset.calmFontSize, ghost: false)
+        if settings.showNextLine, let next, next.begin - line.end < 5, line.backgroundVocals.isEmpty {
+            add(next, size: settings.sizePreset.calmFontSize * 0.62, ghost: true)
+        }
+        return out
+    }
+
+    private static func textLength(_ tokens: [BeatSplitter.RawToken]) -> Int {
+        tokens.reduce(-1) { $0 + $1.text.count + 1 }
+    }
+
+    /// Splits words into `count` rows, in order, with the longest row as short as possible.
+    private static func rowsOf(_ tokens: [BeatSplitter.RawToken], count: Int) -> [[BeatSplitter.RawToken]] {
+        guard count > 1, tokens.count > 1 else { return [tokens] }
+        var best: (Int, [[BeatSplitter.RawToken]])?
+        for split in 1..<tokens.count {
+            let rest = rowsOf(Array(tokens[split...]), count: count - 1)
+            let rows = [Array(tokens[..<split])] + rest
+            let longest = rows.map(textLength).max() ?? 0
+            if best == nil || longest < best!.0 { best = (longest, rows) }
+        }
+        return best!.1
+    }
+
+    // MARK: - Curves
+
+    static func unit(_ x: Double) -> Double { min(1, max(0, x)) }
+    static func easeOut(_ x: Double) -> Double { 1 - pow(1 - unit(x), 3) }
+    /// One push that dies away: 0 at both ends of `length`, 1 at its early peak.
+    static func bump(_ t: Double, _ length: Double) -> Double {
+        guard t > 0, t < length else { return 0 }
+        let x = t / length
+        return sin(.pi * pow(x, 0.6)) * (1 - x) * 1.6
+    }
+}
