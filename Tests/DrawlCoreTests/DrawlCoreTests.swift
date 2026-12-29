@@ -682,4 +682,9 @@ final class DrawlCoreTests: XCTestCase {
         let versePreserved = LyricCasing.applyCasing("ışık içi gidiş şehir", isChorus: false, language: "tr")
         XCTAssertEqual(versePreserved, "ışık içi gidiş şehir")
     }
+
+    func testWordsTakeAColourFromTheCover() {
+        let palette = OverlayColorPalette.from(artwork: ArtworkColors(bgColorHex: "111827", textColorsHex: ["F4F7FF", "FF3B30"]))
+        XCTAssertGreaterThan(palette.textColor.r, palette.textColor.b + 0.15)
+    }
 }

@@ -99,7 +99,7 @@ public struct OverlayColorPalette: Sendable, Equatable {
     )
 
     /// Derives:
-    /// - textColor: near white, tinted by the lightest cover colour.
+    /// - textColor: a light version of heroColor, or near white when the cover is grey.
     /// - heroColor: the most vivid cover colour, or textColor when the cover is grey.
     /// - haloColor: very dark version of bgColor (or pure black if bgColor is missing).
     public static func from(artwork: ArtworkColors?) -> OverlayColorPalette {
@@ -114,9 +114,9 @@ public struct OverlayColorPalette: Sendable, Equatable {
 
         // Lightest color among bgColor and textColor1..4 -> contrast >= 7:1 against black
         let lightest = parsed.max(by: { $0.relativeLuminance < $1.relativeLuminance })!
-// Only a breath of the cover's tint: at this size a full tint muddies the whole screen.
+        // For a grey cover: only a breath of its tint.
         let tint = lightest.toHSL()
-        let boostedText = boostContrastAgainstBlack(
+        var boostedText = boostContrastAgainstBlack(
             RGBColor.fromHSL(h: tint.h, s: min(tint.s, 0.5), l: max(tint.l, 0.94)), minimumContrast: 7.5
         )
 
@@ -129,6 +129,8 @@ public struct OverlayColorPalette: Sendable, Equatable {
             let hsl = vivid.toHSL()
             let rich = RGBColor.fromHSL(h: hsl.h, s: max(hsl.s, 0.72), l: min(0.7, max(hsl.l, 0.52)))
             boostedHero = boostContrastAgainstBlack(rich, minimumContrast: 5.5)
+            // Text in windows is mostly white, grey or black. A colour of their own keeps the words apart from it.
+            boostedText = boostContrastAgainstBlack(RGBColor.fromHSL(h: hsl.h, s: 0.85, l: 0.76), minimumContrast: 7.5)
         }
 
         // Halo is a very dark version of bgColor (or pure black if bgColor is missing)

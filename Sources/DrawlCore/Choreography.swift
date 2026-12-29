@@ -7,11 +7,11 @@ import CoreGraphics
 // The voice drives the type: a word is as large and as wide as it is long to sing. A held word
 // lands condensed and opens up for as long as it is held; quick words stay small and narrow.
 //
-// For singing along, words that are still to come wait in their places as outlines. A held word
-// opens up until it fills its outline, so the outline also shows how long the note is. The words
+// For singing along, words that are still to come wait in their places, fainter. A held word
+// opens up until it fills its place, so the place also shows how long the note is. The words
 // after those wait below them, nearly as large, and move up when it is their turn.
 //
-// To tell when a word comes, its outline fills from the bottom at a speed that never changes, and
+// To tell when a word comes, it fills from the bottom at a speed that never changes, and
 // is full when it is sung. After a break there is also a countdown.
 
 public struct SceneElement: Sendable, Equatable {
@@ -23,7 +23,7 @@ public struct SceneElement: Sendable, Equatable {
     /// Set while a held word opens up: the outline is `shape` blended towards this by `blend`.
     public let opened: TypeShape?
     public let blend: Double
-    /// True when each letter opens up in its own place, inside the waiting outline.
+    /// True when each letter opens up in its own place, inside the waiting word.
     public var isSeated = false
     /// How full a waiting word is, and the narrower letters of a held one, which are what fills.
     public var level = 0.0
@@ -72,7 +72,7 @@ public final class Score: Sendable {
         public let isCut: Bool
         public internal(set) var words: [Word]
         public internal(set) var block: CGRect
-        /// When the outlines come up. After a break that is a while before the first word.
+        /// When the waiting words come up. After a break that is a while before the first word.
         public internal(set) var appear: Double
         /// Where the block waits, below the words before it, and its move up from there.
         public internal(set) var waiting: CGRect?
@@ -152,17 +152,17 @@ public enum Choreography {
     public static let lead = 0.07
     static let cutExit = 0.06
     static let restExit = 0.32
-    /// How long the outlines stand there before the first word after a break.
+    /// How long the waiting words stand there before the first word after a break.
     static let countIn = 2.7
     /// Time between two numbers of the countdown.
     static let beat = 0.8
-    /// How long an outline takes to fill. The same for every word: that is what makes it readable.
+    /// How long a waiting word takes to fill. The same for every word: that is what makes it readable.
     static let approach = 1.0
 
     /// Size of the next words while they wait.
     static let waitingScale = 0.85
 
-    /// Outlines have little ink, so they need more opacity than the large words to be read.
+    /// The countdown numbers are small and brief, so they need more opacity than the large words.
     static func thin(_ opacity: Double) -> Double { min(0.9, opacity * 1.9) }
 
     // MARK: - Evaluation
@@ -262,7 +262,7 @@ public enum Choreography {
             let entrance = still ? 0.12 : lead
             let p = unit((t - word.begin + lead) / entrance)
             if settings.showNextLine {
-                // Gone once the word has landed, or, if it is held, once it has filled the outline.
+                // Gone once the word has landed, or, if it is held, once it has filled its place.
                 let filled = word.closed == nil || still ? p : pow(opening(word, at: t), 3)
                 if filled < 1 {
                     var place = pushed(word.frame)
@@ -272,7 +272,7 @@ public enum Choreography {
                     out.append(SceneElement(
                         id: word.id + ".waiting", role: .waiting, shape: word.shape, opened: nil, blend: 0,
                         level: p > 0 ? 0 : level, closed: still ? nil : word.closed, frame: word.frame, offset: place, scaleX: size, scaleY: size,
-                        opacity: shown * (0.85 + 0.15 * here) * (1 - filled) * (1 - q) * (1 - q) * thin(settings.opacity), smear: 0,
+                        opacity: shown * (0.85 + 0.15 * here) * (1 - filled) * (1 - q) * (1 - q) * settings.opacity, smear: 0,
                         color: word.isHero ? score.palette.heroColor : score.palette.textColor,
                         shadow: score.palette.haloColor
                     ))
@@ -499,7 +499,7 @@ public enum Choreography {
     }
 
     /// Puts every cue in a pair with the one after it, the pair in the middle of the screen, and lets
-    /// the outlines come up early after a break.
+    /// the waiting words come up early after a break.
     private static func lookAhead(_ cues: inout [Score.Cue], canvas: CGSize) {
         let gap = canvas.height * 0.06
         let heights = cues.map { $0.block.height }

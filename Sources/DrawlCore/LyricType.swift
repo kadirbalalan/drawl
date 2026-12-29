@@ -36,7 +36,6 @@ public enum LyricType {
         let lock = NSLock()
         var fonts: [String: CTFont] = [:]
         var outlines: [TypeShape: TypeOutline] = [:]
-        var edges: [TypeShape: CGPath] = [:]
         var widths: [String: [Double]] = [:]
     }
     private static let cache = Cache()
@@ -141,23 +140,6 @@ public enum LyricType {
             return table![i - 1] + (table![i] - table![i - 1]) * k
         }
         return table!.last!
-    }
-
-    /// Only the edge of the letters, for drawing them hollow: the font builds them from overlapping
-    /// parts, which would show. Joining the parts is slow, so it is done ahead of time and kept.
-    public static func edge(_ shape: TypeShape) -> CGPath {
-        var key = shape
-        key.size = 0
-        cache.lock.lock()
-        let hit = cache.edges[key]
-        cache.lock.unlock()
-        if let hit { return hit }
-        let joined = outline(shape).path.normalized(using: .winding)
-        cache.lock.lock()
-        if cache.edges.count > 400 { cache.edges.removeAll() }
-        cache.edges[key] = joined
-        cache.lock.unlock()
-        return joined
     }
 
     /// The letters of `narrow`, each in the middle of the place it has in `wide`. Blended towards

@@ -273,7 +273,7 @@ enum Workbench {
     /// alone cannot tell: the words were once laid out correctly and still shown upside down.
     private static func isUprightOnScreen() -> Bool {
         let host = makeHost()
-        // Before the first word everything is an outline: the first block and the one below it.
+        // Before the first word everything is waiting: the first block and the one below it.
         host.view.render(at: 0.4, lyrics: sample, settings: OverlaySettings())
         guard let frame = host.view.superview?.layer, let cues = host.view.score?.cues, cues.count > 1,
               let top = cues[0].words.first(where: { $0.row == 0 }), let below = cues[0].words.first(where: { $0.row == 1 }),

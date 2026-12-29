@@ -87,8 +87,9 @@ final class WordPictures: @unchecked Sendable {
     }
 
     /// Blur in ems, its least size in points, and strength: a wide shadow to lift the word off a bright
-    /// window, a tight one for its edge. Small text needs relatively more of both.
-    private static let shadows: [(CGFloat, CGFloat, CGFloat)] = [(0.17, 11, 0.6), (0.05, 3.5, 0.8)]
+    /// window, a tight one for its edge. Small text needs relatively more of both. Kept weak, since a
+    /// shadow also darkens the text around the word.
+    private static let shadows: [(CGFloat, CGFloat, CGFloat)] = [(0.17, 11, 0.3), (0.05, 3.5, 0.35)]
 }
 
 extension DrawlCore.RGBColor {
@@ -102,37 +103,33 @@ final class LyricStage {
     let root = CALayer()
     let pictures = WordPictures()
 
-    /// The part of a waiting word that has filled, from the bottom, with a bright edge on top.
+    /// How strong a waiting word is next to a sung one, and what filling adds to that.
+    private static let faint: Float = 0.5
+    private static let filled: Float = 0.5
+
+    /// The part of a waiting word that has filled, from the bottom.
     @MainActor
     private final class Fill {
-        let clips: [CALayer]
+        let clip = CALayer()
         private let box: CGRect
-        private let edge: CGFloat
 
-        init(path: CGPath, box: CGRect, color: CGColor, edge: CGFloat) {
+        init(path: CGPath, box: CGRect, color: CGColor) {
             self.box = box
-            self.edge = edge
-            clips = [Float(0.3), 1].map { opacity in
-                let clip = CALayer()
-                clip.masksToBounds = true
-                clip.isHidden = true
-                clip.opacity = opacity
-                let letters = CAShapeLayer()
-                letters.path = path
-                letters.fillColor = color
-                clip.addSublayer(letters)
-                return clip
-            }
+            clip.masksToBounds = true
+            clip.isHidden = true
+            clip.opacity = LyricStage.filled
+            let letters = CAShapeLayer()
+            letters.path = path
+            letters.fillColor = color
+            clip.addSublayer(letters)
         }
 
         func set(_ level: Double) {
-            let top = box.maxY - box.height * level
-            for (clip, height) in zip(clips, [box.maxY - top, min(edge, box.maxY - top)]) {
-                clip.isHidden = level <= 0
-                // Bounds in the letters' own coordinates, so that they stay where they are.
-                clip.bounds = CGRect(x: box.minX, y: top, width: box.width, height: height)
-                clip.position = CGPoint(x: box.midX, y: top + height / 2)
-            }
+            let height = box.height * level
+            clip.isHidden = level <= 0
+            // Bounds in the letters' own coordinates, so that they stay where they are.
+            clip.bounds = CGRect(x: box.minX, y: box.maxY - height, width: box.width, height: height)
+            clip.position = CGPoint(x: box.midX, y: box.maxY - height / 2)
         }
     }
 
@@ -215,27 +212,21 @@ final class LyricStage {
         let node = Node(isOutline: element.role == .hero, shape: settled, color: element.color)
         let count = element.role == .echo ? 1 : 3
         if element.role == .waiting {
-            // Hollow letters: a dark line under a light one, so that they show on any window.
+            // The same flat colour as a sung word, only fainter. No lines: they would run through
+            // the text of the window behind.
             let k = settled.size / LyricType.referenceSize
             let ink = LyricType.ink(settled)
             var place = CGAffineTransform(translationX: -ink.midX, y: -ink.midY).scaledBy(x: k, y: k)
-            let path = LyricType.edge(settled).copy(using: &place)
-            let line = max(2, settled.size * 0.011)
-            let letters = element.closed.map { LyricType.seated($0, in: settled) } ?? LyricType.outline(settled).path
-            if let filling = letters.copy(using: &place) {
-                let fill = Fill(path: filling, box: filling.boundingBoxOfPath, color: element.color.cgColor, edge: line * 2)
+            let letters = CAShapeLayer()
+            letters.path = LyricType.outline(settled).path.copy(using: &place)
+            letters.fillColor = element.color.cgColor
+            letters.opacity = Self.faint
+            node.copies.append(letters)
+            let filling = element.closed.map { LyricType.seated($0, in: settled) } ?? LyricType.outline(settled).path
+            if let path = filling.copy(using: &place) {
+                let fill = Fill(path: path, box: path.boundingBoxOfPath, color: element.color.cgColor)
                 node.fill = fill
-                fill.clips.forEach { node.container.addSublayer($0) }
-            }
-            for (color, width, opacity) in [(element.shadow, line * 2.4, 0.35), (element.color, line, 1)] as [(DrawlCore.RGBColor, CGFloat, Float)] {
-                let layer = CAShapeLayer()
-                layer.path = path
-                layer.fillColor = nil
-                layer.strokeColor = color.cgColor
-                layer.lineWidth = width
-                layer.lineJoin = .round
-                layer.opacity = opacity
-                node.copies.append(layer)
+                node.container.addSublayer(fill.clip)
             }
         } else if node.isOutline {
             for i in 0..<count {
@@ -243,7 +234,7 @@ final class LyricStage {
                 layer.fillColor = element.color.cgColor
                 if i == count - 1 {
                     layer.shadowColor = element.shadow.cgColor
-                    layer.shadowOpacity = 0.6
+                    layer.shadowOpacity = 0.25
                     layer.shadowRadius = settled.size * 0.05
                     layer.shadowOffset = CGSize(width: 0, height: settled.size * 0.015)
                 }
@@ -368,10 +359,8 @@ final class LyricOverlayView: NSView {
         prepared = first.start
         let pictures = stage.pictures
         let palette = score.palette
-        let hollow = settings.showNextLine && settings.mode == .edit
         workshop.async {
             for word in cues.flatMap(\.words) {
-                if hollow { _ = LyricType.edge(word.shape) }
                 if word.isHero {
                     _ = LyricType.outline(word.shape)
                     if let closed = word.closed { _ = LyricType.outline(closed) }

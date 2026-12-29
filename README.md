@@ -16,10 +16,10 @@ The voice drives it.
 - A word is as large and as wide as it is long to sing. Quick words are set together as a block.
 - A held word lands condensed. Its letters then open up along the width axis of the system font until the singer lets go.
 - That word also takes the most vivid colour of the album cover.
-- Words still to come wait in their places as outlines, so you can sing along. A held word swells until it fills its
-  outline: when it is full, let go. After a break the outlines come up almost three seconds early.
+- Words still to come wait in their places, fainter, so you can sing along. A held word swells until it fills its
+  place: when it is full, let go. After a break the waiting words come up almost three seconds early.
 - The words after those wait below them, nearly as large, and move up when it is their turn.
-- To show when a word comes, its outline fills from the bottom during the second before it is sung. Full means sing.
+- To show when a word comes, it fills from the bottom during the second before it is sung. Full means sing.
   After a break there is also a 3, 2, 1.
 - Background vocals run small, below the rest.
 
